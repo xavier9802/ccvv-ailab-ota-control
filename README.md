@@ -16,7 +16,7 @@ No per-release authorization PR, manual artifact download, offline signature upl
 ## Safety and cost
 
 - The control repository never executes code from the private candidate. It parses an allowlisted archive and signs only verified immutable image digests.
-- The source token is read-only and scoped to the private source repository's Actions artifacts. The feed token is scoped to the public release repository. The signing key is available only in the protected ota-signing Environment.
+- The source token is read-only and scoped to the private source repository. Before signing, the controller also verifies that the private source `main` branch is protected; an unprotected source branch is a hard block. The feed token is scoped to the public release repository. The signing key is available only in the protected ota-signing Environment.
 - Feed sequence, signed history digest, candidate artifact digest, source commit and workflow attempt are pinned to prevent replay, substitution or duplicate publication.
 - A failed test, missing SBOM/license evidence, unknown image license, untrusted key or stale feed blocks publication. No gate is converted into a waiver.
 - Reuses existing repositories, Actions, GHCR, GitHub Pages, GitHub App and Environment secrets. No new paid GitHub service or runner is configured. Private build jobs continue to consume the existing private-repository Actions quota.
@@ -29,7 +29,7 @@ The pipeline emits private machine-readable diagnostics and evidence when a gate
 ## One-time configuration
 
 The existing main-only protected environments must remain:
-- ota-signing: OTA_ED25519_PRIVATE_KEY, SOURCE_ACTIONS_READ_TOKEN, RELEASE_KEY_ID, RELEASE_PUBLIC_KEY_SHA256, OTA_TRUST_REGISTRY
+- ota-signing: OTA_ED25519_PRIVATE_KEY (sign step only), SOURCE_ACTIONS_READ_TOKEN, RELEASE_KEY_ID, RELEASE_PUBLIC_KEY_SHA256, OTA_TRUST_REGISTRY
 - release-publishing: OTA_FEED_TOKEN
 
 No secret is copied into this repository. Keep main protection, required control-ci, admin enforcement, no force-push and no deletion.

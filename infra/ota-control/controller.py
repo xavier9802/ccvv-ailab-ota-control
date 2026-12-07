@@ -192,9 +192,14 @@ def readiness(site):
         require(trust.registry(policy,pub) is not None,'CONTROL_TRUST_REGISTRY_REQUIRED')
         seq,current,_,_=ota.read_history(site,policy,pub)
         print('Trusted signing key and signed history verified:',current['version'],seq)
+def require_source_main_protected(token):
+    branch=api('/branches/main',token)
+    require(branch.get('name')=='main' and branch.get('protected') is True,'CONTROL_SOURCE_MAIN_NOT_PROTECTED')
+
 def discover(site,candidate_dir,authorization):
     token=os.environ.pop('SOURCE_ACTIONS_READ_TOKEN','')
     require(bool(token),'CONTROL_SOURCE_READER_REQUIRED')
+    require_source_main_protected(token)
     workflow=api('/actions/workflows/ota-release.yml',token)
     require(workflow.get('path')=='.github/workflows/ota-release.yml','CONTROL_WORKFLOW_ID')
     result=api('/actions/workflows/'+str(workflow['id'])+'/runs?branch=main&per_page=20',token)

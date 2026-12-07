@@ -120,4 +120,10 @@ class ControllerTests(unittest.TestCase):
         (dest/'performance.json').write_text('{}')
         with self.assertRaisesRegex(rt.Reject,'CONTROL_GATE_EVIDENCE_HASH'):c.check_auto_evidence(dest,auth)
 
+    def test_source_main_must_be_protected_before_discovery(self):
+        with patch.object(c,'api',return_value={'name':'main','protected':False}):
+            with self.assertRaisesRegex(rt.Reject,'CONTROL_SOURCE_MAIN_NOT_PROTECTED'):c.require_source_main_protected('read-only-token')
+        with patch.object(c,'api',return_value={'name':'main','protected':True}):
+            c.require_source_main_protected('read-only-token')
+
 if __name__=='__main__':unittest.main()
