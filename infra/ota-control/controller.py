@@ -227,7 +227,7 @@ def discover(site,candidate_dir,authorization):
             with zipfile.ZipFile(archive) as z:
                 infos=z.infolist();names=[i.filename for i in infos]
                 require(len(infos)<=20 and len(names)==len(set(names)) and all(n==Path(n).name and not n.startswith('/') for n in names),'CONTROL_ARCHIVE_FILESET')
-                require({'candidate.json','release-request.json','release-gates.json'}<=set(names),'CONTROL_AUTO_FILES_MISSING')
+                if not {'candidate.json','release-request.json','release-gates.json'}<=set(names):return no_candidate('LEGACY_CANDIDATE_NOT_AUTO_RELEASE')
                 require(sum(i.file_size for i in infos)<=LIMIT,'CONTROL_ARCHIVE_EXPANSION')
                 for info in infos:
                     mode=(info.external_attr>>16)&0xffff
@@ -238,7 +238,7 @@ def discover(site,candidate_dir,authorization):
             require(candidate.get('sourceCommit')==run['head_sha'] and candidate.get('run')==str(run_id)+'-'+str(attempt),'CONTROL_CANDIDATE_PROVENANCE')
             if candidate.get('version') in seen:return no_candidate('CANDIDATE_ALREADY_PUBLISHED')
             ota.validate_request(request,candidate.get('version'))
-            require(request.get('stage')=='stable' and request.get('channel')=='stable' and request.get('waivers')=={} and request.get('catchupCompatibility') is None,'CONTROL_STABLE_ZERO_WAIVER_REQUIRED')
+            if request.get('stage')!='stable' or request.get('channel')!='stable' or request.get('waivers')!={} or request.get('catchupCompatibility') is not None:return no_candidate('CANDIDATE_NOT_STABLE_ZERO_WAIVER')
             require(gates.get('status')=='PASS' and gates.get('sourceCommit')==run['head_sha'] and gates.get('run')==candidate['run'] and gates.get('candidateSha256')==candidate_sha,'CONTROL_AUTOMATED_GATES_BLOCKED')
             checks=gates.get('checks');require(isinstance(checks,dict) and set(checks)==ota.FINAL_GATES and all(v.get('status')=='PASS' for v in checks.values()),'CONTROL_AUTOMATED_GATES_BLOCKED')
             now=int(time.time())
