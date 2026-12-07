@@ -87,4 +87,15 @@ class ControllerTests(unittest.TestCase):
         p.write_bytes(rt.encode(dict(self.auth,components={'core':'ghcr.io/other/core@sha256:'+'a'*64})))
         with self.assertRaisesRegex(rt.Reject,'CONTROL_IMAGE'):c.read_auth(p)
 
+    def test_final_authorization_needs_exact_nonwaived_review(self):
+        path=self.d/'final-auth.json';request=dict(self.auth['request'],version='0.5.0',stage='stable',waivers={},catchupCompatibility=None)
+        auth=dict(self.auth,request=request);path.write_bytes(rt.encode(auth))
+        with self.assertRaisesRegex(rt.Reject,'OTA_FINAL_REVIEW_REQUIRED'):c.read_auth(path)
+        now=int(time.time());review={'format':1,'sourceCommit':auth['sourceCommit'],'candidateSha256':auth['candidateSha256'],'reviewer':'fixture','reviewedAt':now-1,'expiresAt':now+600,'checks':{k:{'status':'PASS','evidenceSha256':'d'*64} for k in ota.FINAL_GATES}}
+        auth['finalReview']=review;path.write_bytes(rt.encode(auth));self.assertEqual(c.read_auth(path),auth)
+        path.write_bytes(rt.encode(dict(auth,candidateSha256='e'*64)))
+        with self.assertRaisesRegex(rt.Reject,'OTA_FINAL_REVIEW_BINDING'):c.read_auth(path)
+        path.write_bytes(rt.encode(dict(auth,finalReview=dict(review,expiresAt=now-1))))
+        with self.assertRaisesRegex(rt.Reject,'OTA_FINAL_REVIEW_EXPIRED'):c.read_auth(path)
+
 if __name__=='__main__':unittest.main()
