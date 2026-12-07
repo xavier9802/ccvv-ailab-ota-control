@@ -13,6 +13,7 @@ FEED='https://xavier9802.github.io/ccvv-ailab-releases'
 HEX=re.compile(r'[0-9a-f]{64}\Z')
 SHA=re.compile(r'[0-9a-f]{40}\Z')
 LIMIT=160*1024*1024
+SBOM_LIMIT=64*1024*1024  # same bound as archive entries and release.candidate()
 FIELDS={'format','sourceCommit','runId','runAttempt','artifactId','artifactSha256','candidateSha256','components','expectedFeedSequence','expectedFeedSha256','request'}
 def read_auth(path):
     a=rt.load(path)
@@ -239,7 +240,7 @@ def check_auto_evidence(dest,a):
     license_report=rt.load(dest/'license-report.json')
     require(license_report.get('status')=='PASS' and license_report.get('blockedCount')==0,'CONTROL_SOURCE_LICENSE_GATE')
     for name in sorted(k for k in expected if k.endswith('.spdx.json')):
-        sbom=rt.load(dest/name);packages=sbom.get('packages')
+        sbom=rt.load(dest/name,SBOM_LIMIT);packages=sbom.get('packages')
         require(isinstance(packages,list) and bool(packages),'CONTROL_IMAGE_SBOM_EMPTY')
         image_ref=a['components'][name.removesuffix('.spdx.json')]
         root_id=verified_container_root(sbom,image_ref)
