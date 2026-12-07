@@ -207,7 +207,7 @@ def discover(site,candidate_dir,authorization):
         def no_candidate(reason):
             with open(os.environ['GITHUB_OUTPUT'],'a') as f:f.write('ready=false\n')
             print(reason);return False
-        run=next((x for x in runs if x.get('head_branch')=='main' and (x.get('head_repository') or {}).get('full_name')==SOURCE and (x.get('repository') or {}).get('full_name')==SOURCE),None)
+        run=next((x for x in runs if x.get('head_branch')=='main' and (x.get('head_repository') or {}).get('full_name')==SOURCE and (not (x.get('repository') or {}).get('full_name') or (x.get('repository') or {}).get('full_name')==SOURCE)),None)
         if run is None:return no_candidate('NO_SOURCE_RELEASE_RUN')
         if run.get('status')!='completed' or run.get('conclusion')!='success':return no_candidate('LATEST_SOURCE_RELEASE_NOT_SUCCESSFUL')
         if run.get('event') not in ('push','workflow_dispatch'):return no_candidate('SOURCE_RELEASE_EVENT_UNSUPPORTED')
