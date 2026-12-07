@@ -8,3 +8,6 @@ publish-result.json
 *.pem
 *.zip
 .env
+
+# Runtime-generated authorization exists only inside the protected Actions job.
+auto-authorization.json
