@@ -12,13 +12,13 @@ concurrency:
 
 jobs:
   sign:
-    if: ${ github.repository == 'xavier9802/ccvv-ailab-ota-control' && !github.event.repository.private && github.ref == 'refs/heads/main' && github.ref_protected }}
+    if: ${{ github.repository == 'xavier9802/ccvv-ailab-ota-control' && !github.event.repository.private && github.ref == 'refs/heads/main' && github.ref_protected }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: ota-signing
     outputs:
-      ready: ${ steps.discover.outputs.ready }}
-      version: ${ steps.discover.outputs.version }}
+      ready: ${{ steps.discover.outputs.ready }}
+      version: ${{ steps.discover.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -31,19 +31,19 @@ jobs:
       - name: Discover newest passing private candidate
         id: discover
         env:
-          SOURCE_ACTIONS_READ_TOKEN: ${ secrets.SOURCE_ACTIONS_READ_TOKEN }}
-          OTA_ED25519_PRIVATE_KEY: ${ secrets.OTA_ED25519_PRIVATE_KEY }}
-          RELEASE_KEY_ID: ${ vars.RELEASE_KEY_ID }}
-          RELEASE_PUBLIC_KEY_SHA256: ${ vars.RELEASE_PUBLIC_KEY_SHA256 }}
-          OTA_TRUST_REGISTRY: ${ vars.OTA_TRUST_REGISTRY }}
+          SOURCE_ACTIONS_READ_TOKEN: ${{ secrets.SOURCE_ACTIONS_READ_TOKEN }}
+          OTA_ED25519_PRIVATE_KEY: ${{ secrets.OTA_ED25519_PRIVATE_KEY }}
+          RELEASE_KEY_ID: ${{ vars.RELEASE_KEY_ID }}
+          RELEASE_PUBLIC_KEY_SHA256: ${{ vars.RELEASE_PUBLIC_KEY_SHA256 }}
+          OTA_TRUST_REGISTRY: ${{ vars.OTA_TRUST_REGISTRY }}
         run: python3 infra/ota-control/controller.py discover --site release-site --candidate private-candidate --authorization auto-authorization.json
       - name: Sign exact candidate in isolated environment
         if: steps.discover.outputs.ready == 'true'
         env:
-          OTA_ED25519_PRIVATE_KEY: ${ secrets.OTA_ED25519_PRIVATE_KEY }}
-          RELEASE_KEY_ID: ${ vars.RELEASE_KEY_ID }}
-          RELEASE_PUBLIC_KEY_SHA256: ${ vars.RELEASE_PUBLIC_KEY_SHA256 }}
-          OTA_TRUST_REGISTRY: ${ vars.OTA_TRUST_REGISTRY }}
+          OTA_ED25519_PRIVATE_KEY: ${{ secrets.OTA_ED25519_PRIVATE_KEY }}
+          RELEASE_KEY_ID: ${{ vars.RELEASE_KEY_ID }}
+          RELEASE_PUBLIC_KEY_SHA256: ${{ vars.RELEASE_PUBLIC_KEY_SHA256 }}
+          OTA_TRUST_REGISTRY: ${{ vars.OTA_TRUST_REGISTRY }}
         run: python3 infra/ota-control/controller.py sign --site release-site --candidate private-candidate --bundle ota-bundle --authorization auto-authorization.json
       - name: Remove private candidate before publishing public signatures
         if: always()
@@ -64,7 +64,7 @@ jobs:
 
   publish:
     needs: sign
-    if: ${ needs.sign.outputs.ready == 'true' && github.repository == 'xavier9802/ccvv-ailab-ota-control' && !github.event.repository.private && github.ref == 'refs/heads/main' && github.ref_protected }}
+    if: ${{ needs.sign.outputs.ready == 'true' && github.repository == 'xavier9802/ccvv-ailab-ota-control' && !github.event.repository.private && github.ref == 'refs/heads/main' && github.ref_protected }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: release-publishing
@@ -84,15 +84,15 @@ jobs:
           path: .
       - name: Verify exact authorization, signed history and publication routes
         env:
-          RELEASE_KEY_ID: ${ vars.RELEASE_KEY_ID }}
-          RELEASE_PUBLIC_KEY_SHA256: ${ vars.RELEASE_PUBLIC_KEY_SHA256 }}
-          OTA_TRUST_REGISTRY: ${ vars.OTA_TRUST_REGISTRY }}
+          RELEASE_KEY_ID: ${{ vars.RELEASE_KEY_ID }}
+          RELEASE_PUBLIC_KEY_SHA256: ${{ vars.RELEASE_PUBLIC_KEY_SHA256 }}
+          OTA_TRUST_REGISTRY: ${{ vars.OTA_TRUST_REGISTRY }}
         run: |
           git clone --depth 1 --no-tags https://github.com/xavier9802/ccvv-ailab-releases.git release-site
           python3 infra/ota-control/controller.py stage --site release-site --bundle ota-bundle --authorization auto-authorization.json
       - name: Publish using feed-only credential
         env:
-          OTA_FEED_TOKEN: ${ secrets.OTA_FEED_TOKEN }}
+          OTA_FEED_TOKEN: ${{ secrets.OTA_FEED_TOKEN }}
           RELEASE_AUTO_MERGE: 'true'
           RELEASE_OTA_BATCH: 'true'
         run: |
