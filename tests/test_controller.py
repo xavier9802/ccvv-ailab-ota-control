@@ -192,4 +192,14 @@ class ControllerTests(unittest.TestCase):
         with self.assertRaisesRegex(rt.Reject,'^CONTROL_WORKFLOW_RUN_LIST_HTTP_403$'):
             c.api('/actions/workflows/123/runs?branch=main','test-token',opener)
 
+    def test_image_sbom_read_limit_is_separate_from_manifest_limit(self):
+        path=self.d/'large.spdx.json'
+        path.write_bytes(rt.encode({'spdxVersion':'SPDX-2.3','packages':[{'name':'fixture','comment':'x'*(3*1024*1024)}]}))
+        with self.assertRaisesRegex(rt.Reject,'FILE_TOO_LARGE'):
+            rt.load(path)
+        self.assertEqual(rt.load(path,c.SBOM_LIMIT)['packages'][0]['name'],'fixture')
+        with self.assertRaisesRegex(rt.Reject,'FILE_TOO_LARGE'):
+            rt.load(path,1024)
+        self.assertEqual(c.SBOM_LIMIT,64*1024*1024)
+
 if __name__=='__main__':unittest.main()
