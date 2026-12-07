@@ -4,7 +4,6 @@ import argparse, hashlib, json, os, re, stat, subprocess, sys, tempfile, urllib.
 from pathlib import Path
 from urllib.parse import urlsplit
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'release-toolkit'))
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'updater'))
 import ota, release as rt, trust
 from agent import require, Reject
 
@@ -17,7 +16,7 @@ LIMIT=160*1024*1024
 FIELDS={'format','sourceCommit','runId','runAttempt','artifactId','artifactSha256','candidateSha256','components','expectedFeedSequence','expectedFeedSha256','request'}
 def read_auth(path):
     a=rt.load(path)
-    require(isinstance(a,dict) and set(a)==FIELDS and type(a['format']) is int and a['format']==1,'CONTROL_AUTH_FIELDS')
+    require(isinstance(a,dict) and set(a) in (FIELDS,FIELDS|{'finalReview'}) and type(a['format']) is int and a['format']==1,'CONTROL_AUTH_FIELDS')
     require(isinstance(a['sourceCommit'],str) and SHA.fullmatch(a['sourceCommit']),'CONTROL_SOURCE_COMMIT')
     for k in ('runId','runAttempt','artifactId'):
         require(type(a[k]) is int and 0<a[k]<2**53,'CONTROL_RUN_ID')
@@ -26,6 +25,8 @@ def read_auth(path):
     require(type(a['expectedFeedSequence']) is int and 4<=a['expectedFeedSequence']<2**31-1,'CONTROL_FEED_SEQUENCE')
     r=a['request'];require(isinstance(r,dict) and 'version' in r,'CONTROL_REQUEST')
     ota.validate_request(r,r['version'])
+    if r['stage']=='stable':ota.validate_final_review(a.get('finalReview'),a['candidateSha256'],a['sourceCommit'])
+    else:require('finalReview' not in a,'OTA_FINAL_REVIEW_UNEXPECTED')
     require(r['channel']=='stable','CONTROL_STABLE_ONLY')
     kinds={'core','worker'} if r['worker'] else {'core'}
     c=a['components'];require(isinstance(c,dict) and set(c)==kinds,'CONTROL_COMPONENTS')
@@ -115,6 +116,7 @@ def pin_feed(site,a,pub):
     require(highest==a['expectedFeedSequence'] and trust.sha((site/'stable.json').read_bytes())==a['expectedFeedSha256'],'CONTROL_FEED_PIN_MISMATCH')
 def sign(site,bundle,candidate,a):
     check_candidate(candidate,a)
+    if a['request']['stage']=='stable':ota.validate_final_review(a.get('finalReview'),a['candidateSha256'],a['sourceCommit'])
     require(os.environ.get('GITHUB_REPOSITORY')==CONTROL and os.environ.get('GITHUB_REF')=='refs/heads/main' and os.environ.get('GITHUB_REF_PROTECTED')=='true','CONTROL_PROTECTED_CONTEXT_REQUIRED')
     with tempfile.TemporaryDirectory(prefix='control-public-') as tmp:
         pin_feed(site,a,public_from_secret(Path(tmp)))
@@ -123,8 +125,9 @@ def sign(site,bundle,candidate,a):
     os.environ['OTA_APPROVAL_SOURCE']='https://github.com/'+CONTROL+'/actions/runs/'+control_run
     os.environ['OTA_APPROVAL_REVIEWER']='Protected public controller authorization; exact private candidate and feed digest'
     os.environ['GITHUB_SHA']=a['sourceCommit'];os.environ['GITHUB_RUN_ID']=str(a['runId']);os.environ['GITHUB_RUN_ATTEMPT']=str(a['runAttempt'])
-    ota.sign_bundle(site,bundle,candidate/'candidate.json',a['request'])
+    ota.sign_bundle(site,bundle,candidate/'candidate.json',a['request'],a.get('finalReview'))
 def stage(site,bundle,a):
+    if a['request']['stage']=='stable':ota.validate_final_review(a.get('finalReview'),a['candidateSha256'],a['sourceCommit'])
     pub=bundle/'release-public.pem';ota.trusted_public(pub);pin_feed(site,a,pub)
     policy=ota.make_policy('stable',os.environ['RELEASE_KEY_ID'])
     m,_,_=rt.checked(bundle/'signed.json',policy,pub,a['expectedFeedSequence'],a['expectedFeedSequence'])

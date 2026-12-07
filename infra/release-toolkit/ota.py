@@ -9,6 +9,8 @@ import trust
 REQUEST = Path('release/ota-request.json')
 KEYS = {'version','channel','stage','worker','notes','rollbackCompatible','waivers','catchupCompatibility'}
 MANUAL_GATES = {'stagingUpgrade','performance','pwa','security','imageLicenses','backupRestore'}
+FINAL_GATES = MANUAL_GATES | {'rollbackCompatibility'}
+FINAL_REVIEW_FIELDS = {'format','sourceCommit','candidateSha256','reviewer','reviewedAt','expiresAt','checks'}
 def request(path=REQUEST, package=Path('package.json')):
     return validate_request(rt.load(path),rt.load(package)['version'])
 
@@ -16,13 +18,32 @@ def validate_request(r,version):
     rt.require(isinstance(r,dict) and set(r)==KEYS,'OTA_REQUEST_FIELDS')
     rt.require(isinstance(r['version'],str) and len(r['version'])<=64 and rt.VERSION.fullmatch(r['version']),'OTA_VERSION')
     rt.require(r['version']==version,'OTA_PACKAGE_VERSION_MISMATCH')
-    rt.require(r['channel'] in rt.CHANNELS and r['stage']=='alpha','OTA_ALPHA_ONLY')
+    rt.require(r['channel'] in rt.CHANNELS and r['stage'] in ('alpha','stable'),'OTA_STAGE_UNSUPPORTED')
+    rt.require((r['stage']=='alpha' and re.fullmatch(r'\d+\.\d+\.\d+-alpha\.\d+',r['version'])) or (r['stage']=='stable' and r['channel']=='stable' and re.fullmatch(r'\d+\.\d+\.\d+',r['version'])),'OTA_STAGE_VERSION_MISMATCH')
     rt.require(type(r['worker']) is bool and r['rollbackCompatible'] is True,'OTA_COMPATIBILITY_ATTESTATION_REQUIRED')
     rt.require(isinstance(r['notes'],str) and 8<=len(r['notes'].strip())<=8000,'OTA_NOTES')
-    rt.require(isinstance(r['waivers'],dict) and set(r['waivers'])==MANUAL_GATES and all(isinstance(v,str) and 20<=len(v.strip())<=1000 and not v.startswith('EXAMPLE ONLY') for v in r['waivers'].values()),'OTA_EXPLICIT_WAIVERS_REQUIRED')
+    if r['stage']=='alpha':
+        rt.require(isinstance(r['waivers'],dict) and set(r['waivers'])==MANUAL_GATES and all(isinstance(v,str) and 20<=len(v.strip())<=1000 and not v.startswith('EXAMPLE ONLY') for v in r['waivers'].values()),'OTA_EXPLICIT_WAIVERS_REQUIRED')
+    else:
+        rt.require(r['waivers']=={} and r['catchupCompatibility'] is None,'OTA_FINAL_NO_WAIVERS_OR_CATCHUP')
     reason=r['catchupCompatibility']
     rt.require(reason is None or (isinstance(reason,str) and 20<=len(reason.strip())<=1000 and not reason.startswith('EXAMPLE ONLY')),'OTA_CATCHUP_ATTESTATION_INVALID')
     return r
+
+def validate_final_review(review,candidate_sha,source_commit,now=None):
+    # Evidence hashes bind the owner's reviewed private reports to the exact candidate.
+    # They are attestations, not an automated assertion that a report's conclusions are true.
+    now=int(time.time()) if now is None else now
+    rt.require(isinstance(review,dict) and set(review)==FINAL_REVIEW_FIELDS and type(review['format']) is int and review['format']==1,'OTA_FINAL_REVIEW_REQUIRED')
+    rt.require(review['candidateSha256']==candidate_sha and isinstance(candidate_sha,str) and re.fullmatch(r'[a-f0-9]{64}',candidate_sha) and review['sourceCommit']==source_commit and isinstance(source_commit,str) and re.fullmatch(r'[a-f0-9]{40}',source_commit),'OTA_FINAL_REVIEW_BINDING')
+    rt.require(isinstance(review['reviewer'],str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,100}',review['reviewer']),'OTA_FINAL_REVIEWER')
+    issued,expires=review['reviewedAt'],review['expiresAt']
+    rt.require(type(issued) is int and type(expires) is int and issued<=now<expires and 0<expires-issued<=7*86400,'OTA_FINAL_REVIEW_EXPIRED')
+    checks=review['checks']
+    rt.require(isinstance(checks,dict) and set(checks)==FINAL_GATES,'OTA_FINAL_REVIEW_GATE_SET')
+    for item in checks.values():
+        rt.require(isinstance(item,dict) and set(item)=={'status','evidenceSha256'} and item['status']=='PASS' and isinstance(item['evidenceSha256'],str) and re.fullmatch(r'[a-f0-9]{64}',item['evidenceSha256']) and item['evidenceSha256']!='0'*64,'OTA_FINAL_REVIEW_GATE_FAILED')
+    return review
 
 def make_policy(channel,key_id):
     return {'keyId':key_id,'channel':channel,'repositories':{k:['ghcr.io/xavier9802/ccvv-ailab-'+k] for k in ('core','worker','runtime')}}
@@ -56,12 +77,13 @@ def read_history(root,policy,pub):
 def verified_history(root,policy,pub,version):
     maximum,current,seen,_=read_history(root,policy,pub)
     rt.require(version not in seen,'OTA_VERSION_ALREADY_EXISTS')
-    # Limit the automatic path to monotonically advancing alpha versions.
-    def alpha_version(v):
-        match=re.fullmatch(r'(\d+)\.(\d+)\.(\d+)-alpha\.(\d+)',v)
-        rt.require(match is not None,'OTA_ALPHA_VERSION_REQUIRED')
-        return tuple(map(int,match.groups()))
-    rt.require(alpha_version(version)>alpha_version(current['version']),'OTA_VERSION_NOT_ADVANCING')
+    # A final version advances beyond all alpha versions of the same base.
+    def release_version(v):
+        match=re.fullmatch(r'(\d+)\.(\d+)\.(\d+)(?:-alpha\.(\d+))?',v)
+        rt.require(match is not None,'OTA_VERSION_ORDER_UNSUPPORTED')
+        base=tuple(map(int,match.groups()[:3])); alpha=match.group(4)
+        return (*base,1 if alpha is None else 0,0 if alpha is None else int(alpha))
+    rt.require(release_version(version)>release_version(current['version']),'OTA_VERSION_NOT_ADVANCING')
     rt.require(maximum<2**31-1,'OTA_SEQUENCE_EXHAUSTED')
     return maximum
 
@@ -86,10 +108,13 @@ def trusted_public(path):
     expected=os.environ.get('RELEASE_PUBLIC_KEY_SHA256','')
     rt.require(re.fullmatch(r'[a-f0-9]{64}',expected) and hashlib.sha256(path.read_bytes()).hexdigest()==expected,'TRUSTED_PUBLIC_KEY_FINGERPRINT_MISMATCH')
 
-def sign_bundle(root,out,candidate_path,r):
+def sign_bundle(root,out,candidate_path,r,final_review=None):
     key_id=os.environ['RELEASE_KEY_ID']; policy=make_policy(r['channel'],key_id)
     rt.require(re.fullmatch(r'[A-Za-z0-9_-]{1,64}',key_id),'OTA_KEY_ID')
-    c,_=rt.candidate(candidate_path)
+    c,candidate_sha=rt.candidate(candidate_path)
+    validate_request(r,c['version'])
+    if r['stage']=='stable':validate_final_review(final_review,candidate_sha,c['sourceCommit'])
+    else:rt.require(final_review is None,'OTA_FINAL_REVIEW_UNEXPECTED')
     rt.require(c['version']==r['version'] and c['sourceCommit']==os.environ['GITHUB_SHA'] and c['run']==os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT'],'OTA_CANDIDATE_PROVENANCE')
     rt.require(set(c['components'])==({'core','worker'} if r['worker'] else {'core'}),'OTA_COMPONENT_MISMATCH')
     out.mkdir(mode=0o700,parents=True,exist_ok=False)
@@ -112,11 +137,12 @@ def sign_bundle(root,out,candidate_path,r):
         manifest=out/'manifest.json'
         rt.prepare(SimpleNamespace(**args,sequence=source+1,days=30,notes=notes,migrations=None,rollback_compatible=True,output=manifest))
         report=out/'report.json'
-        report.write_bytes(rt.encode({'commit':c['sourceCommit'],'run':c['run'],'request':r,'automatedEvidence':c['evidence'],'rollbackCompatibility':'publisher attestation; not a real rollback drill'}))
+        report.write_bytes(rt.encode({'commit':c['sourceCommit'],'run':c['run'],'request':r,'automatedEvidence':c['evidence'],'rollbackCompatibility':'reviewed evidence' if final_review else 'publisher attestation; not a real rollback drill',**({'finalReview':final_review} if final_review else {})}))
         approval=out/'approval.json'
         rt.review_template(SimpleNamespace(**args,manifest=manifest,report=report,output=approval))
-        a=rt.load(approval);a.update(reviewer=os.environ.get('OTA_APPROVAL_REVIEWER','Reviewed OTA request on protected main'),approvalSource=os.environ.get('OTA_APPROVAL_SOURCE','https://github.com/xavier9802/ccvv-ailab/actions/runs/'+os.environ['GITHUB_RUN_ID']),releaseStage='alpha',waivers=r['waivers'])
-        a['checks']={k:'PASS' if k=='rollbackCompatibility' else 'WAIVED' for k in a['checks']}
+        a=rt.load(approval);a.update(reviewer=os.environ.get('OTA_APPROVAL_REVIEWER','Reviewed OTA request on protected main'),approvalSource=os.environ.get('OTA_APPROVAL_SOURCE','https://github.com/xavier9802/ccvv-ailab/actions/runs/'+os.environ['GITHUB_RUN_ID']),releaseStage=r['stage'],waivers=r['waivers'])
+        if final_review:a['reviewer']=final_review['reviewer'];a['checks']={k:'PASS' for k in a['checks']}
+        else:a['checks']={k:'PASS' if k=='rollbackCompatibility' else 'WAIVED' for k in a['checks']}
         approval.write_bytes(rt.encode(a))
         rt.sign(SimpleNamespace(**args,manifest=manifest,report=report,approval=approval,private_key=key,public_key=pub,output=out/'signed.json'))
         primary=rt.load(manifest)
@@ -161,12 +187,12 @@ def stage_bundle(root,bundle,r):
     return {'source':source,'sources':sources,'sequence':m['sequence'],'base':actual,'paths':paths,'channel':r['channel']}
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('op',choices=['request','sign','stage']);p.add_argument('--site',type=Path,default=Path('release-site'));p.add_argument('--bundle',type=Path,default=Path('ota-bundle'));p.add_argument('--candidate',type=Path,default=Path('release-output/candidate/candidate.json'));a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('op',choices=['request','sign','stage']);p.add_argument('--site',type=Path,default=Path('release-site'));p.add_argument('--bundle',type=Path,default=Path('ota-bundle'));p.add_argument('--candidate',type=Path,default=Path('release-output/candidate/candidate.json'));p.add_argument('--final-review',type=Path);a=p.parse_args()
     r=request()
     if a.op=='request':
         with open(os.environ['GITHUB_OUTPUT'],'a') as f:
             for k in ('version','channel','worker'):f.write(f"{k}={str(r[k]).lower()}\n")
-    elif a.op=='sign':sign_bundle(a.site,a.bundle,a.candidate,r)
+    elif a.op=='sign':sign_bundle(a.site,a.bundle,a.candidate,r,rt.load(a.final_review) if a.final_review else None)
     else:
         result=stage_bundle(a.site,a.bundle,r)
         Path('ota-publish.json').write_bytes(rt.encode(result))
