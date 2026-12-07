@@ -165,6 +165,7 @@ def pin_feed(site,a,pub):
     highest,_,_,_=ota.read_history(site,policy,pub)
     require(highest==a['expectedFeedSequence'] and trust.sha((site/'stable.json').read_bytes())==a['expectedFeedSha256'],'CONTROL_FEED_PIN_MISMATCH')
 def sign(site,bundle,candidate,a):
+    check_auto_intent(a)
     check_candidate(candidate,a)
     if a['request']['stage']=='stable':ota.validate_final_review(a.get('finalReview'),a['candidateSha256'],a['sourceCommit'])
     require(os.environ.get('GITHUB_REPOSITORY')==CONTROL and os.environ.get('GITHUB_REF')=='refs/heads/main' and os.environ.get('GITHUB_REF_PROTECTED')=='true','CONTROL_PROTECTED_CONTEXT_REQUIRED')
@@ -177,6 +178,7 @@ def sign(site,bundle,candidate,a):
     os.environ['GITHUB_SHA']=a['sourceCommit'];os.environ['GITHUB_RUN_ID']=str(a['runId']);os.environ['GITHUB_RUN_ATTEMPT']=str(a['runAttempt'])
     ota.sign_bundle(site,bundle,candidate/'candidate.json',a['request'],a.get('finalReview'))
 def stage(site,bundle,a):
+    check_auto_intent(a)
     if a['request']['stage']=='stable':ota.validate_final_review(a.get('finalReview'),a['candidateSha256'],a['sourceCommit'])
     pub=bundle/'release-public.pem';ota.trusted_public(pub);pin_feed(site,a,pub)
     policy=ota.make_policy('stable',os.environ['RELEASE_KEY_ID'])
@@ -192,14 +194,47 @@ def readiness(site):
         require(trust.registry(policy,pub) is not None,'CONTROL_TRUST_REGISTRY_REQUIRED')
         seq,current,_,_=ota.read_history(site,policy,pub)
         print('Trusted signing key and signed history verified:',current['version'],seq)
-def require_source_main_protected(token):
-    branch=api('/branches/main',token)
-    require(branch.get('name')=='main' and branch.get('protected') is True,'CONTROL_SOURCE_MAIN_NOT_PROTECTED')
+INTENT=Path('release/intent.json')
+INTENT_FIELDS={'format','sourceCommit','version','requestSha256','expectedFeedSequence','expectedFeedSha256','issuedAt','expiresAt'}
+
+def validate_intent(intent,now=None):
+    now=int(time.time()) if now is None else now
+    require(isinstance(intent,dict) and set(intent)==INTENT_FIELDS and type(intent['format']) is int and intent['format']==1,'CONTROL_INTENT_FIELDS')
+    require(isinstance(intent['sourceCommit'],str) and SHA.fullmatch(intent['sourceCommit']),'CONTROL_INTENT_COMMIT')
+    require(isinstance(intent['version'],str) and re.fullmatch(r'\d+\.\d+\.\d+',intent['version']) and len(intent['version'])<=64,'CONTROL_INTENT_VERSION')
+    for key in ('requestSha256','expectedFeedSha256'):
+        require(isinstance(intent[key],str) and HEX.fullmatch(intent[key]) and intent[key]!='0'*64,'CONTROL_INTENT_DIGEST')
+    require(type(intent['expectedFeedSequence']) is int and 4<=intent['expectedFeedSequence']<2**31-1,'CONTROL_INTENT_SEQUENCE')
+    issued,expires=intent['issuedAt'],intent['expiresAt']
+    require(type(issued) is int and type(expires) is int and issued<=now<expires and 0<expires-issued<=7*86400,'CONTROL_INTENT_EXPIRED')
+    return intent
+
+def check_intent(a,intent):
+    validate_intent(intent)
+    require(a['sourceCommit']==intent['sourceCommit'] and a['request']['version']==intent['version'] and trust.sha(rt.encode(a['request']))==intent['requestSha256'],'CONTROL_INTENT_CANDIDATE_MISMATCH')
+    require(a['expectedFeedSequence']==intent['expectedFeedSequence'] and a['expectedFeedSha256']==intent['expectedFeedSha256'],'CONTROL_INTENT_FEED_MISMATCH')
+
+def check_auto_intent(a):
+    if a.get('autoRelease') is True:
+        require(INTENT.is_file() and not INTENT.is_symlink(),'CONTROL_INTENT_REQUIRED')
+        check_intent(a,rt.load(INTENT))
+
+def require_protected_control():
+    require(os.environ.get('GITHUB_REPOSITORY')==CONTROL and os.environ.get('GITHUB_REF')=='refs/heads/main' and os.environ.get('GITHUB_REF_PROTECTED')=='true','CONTROL_PROTECTED_CONTEXT_REQUIRED')
 
 def discover(site,candidate_dir,authorization,public_key):
     token=os.environ.pop('SOURCE_ACTIONS_READ_TOKEN','')
     require(bool(token),'CONTROL_SOURCE_READER_REQUIRED')
-    require_source_main_protected(token)
+    require_protected_control()
+    if not INTENT.is_file():
+        with open(os.environ['GITHUB_OUTPUT'],'a') as f:f.write('ready=false\n')
+        print('NO_RELEASE_INTENT');return False
+    require(not INTENT.is_symlink(),'CONTROL_INTENT_SYMLINK')
+    intent=rt.load(INTENT)
+    # A protected-control intent authorizes an immutable commit, not arbitrary
+    # future writes to the private main branch. No paid branch rule is assumed.
+    branch=api('/branches/main',token)
+    require(branch.get('name')=='main' and (branch.get('commit') or {}).get('sha')==intent.get('sourceCommit'),'CONTROL_INTENT_SOURCE_HEAD_CHANGED')
     workflow=api('/actions/workflows/ota-release.yml',token)
     require(workflow.get('path')=='.github/workflows/ota-release.yml','CONTROL_WORKFLOW_ID')
     result=api('/actions/workflows/'+str(workflow['id'])+'/runs?branch=main&per_page=20',token)
@@ -213,7 +248,10 @@ def discover(site,candidate_dir,authorization,public_key):
         def no_candidate(reason):
             with open(os.environ['GITHUB_OUTPUT'],'a') as f:f.write('ready=false\n')
             print(reason);return False
-        run=next((x for x in runs if x.get('head_branch')=='main' and (x.get('head_repository') or {}).get('full_name')==SOURCE and (not (x.get('repository') or {}).get('full_name') or (x.get('repository') or {}).get('full_name')==SOURCE)),None)
+        if intent.get('version') in seen:return no_candidate('INTENT_ALREADY_PUBLISHED')
+        validate_intent(intent)
+        require(highest==intent['expectedFeedSequence'] and feed_sha==intent['expectedFeedSha256'],'CONTROL_INTENT_FEED_MISMATCH')
+        run=next((x for x in runs if x.get('head_branch')=='main' and x.get('head_sha')==intent['sourceCommit'] and (x.get('head_repository') or {}).get('full_name')==SOURCE and (not (x.get('repository') or {}).get('full_name') or (x.get('repository') or {}).get('full_name')==SOURCE)),None)
         if run is None:return no_candidate('NO_SOURCE_RELEASE_RUN')
         if run.get('status')!='completed' or run.get('conclusion')!='success':return no_candidate('LATEST_SOURCE_RELEASE_NOT_SUCCESSFUL')
         if run.get('event') not in ('push','workflow_dispatch'):return no_candidate('SOURCE_RELEASE_EVENT_UNSUPPORTED')
@@ -254,6 +292,7 @@ def discover(site,candidate_dir,authorization,public_key):
                   'artifactId':artifact['id'],'artifactSha256':digest[7:],'candidateSha256':candidate_sha,
                   'components':candidate['components'],'expectedFeedSequence':highest,'expectedFeedSha256':feed_sha,
                   'request':request,'finalReview':review,'autoRelease':True}
+            check_intent(auth,intent)
             authorization.parent.mkdir(parents=True,exist_ok=True)
             authorization.write_bytes(rt.encode(auth))
             safe_extract(archive,candidate_dir,auth)
@@ -267,7 +306,8 @@ def discover(site,candidate_dir,authorization,public_key):
     return False
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('op',choices=['validate','fetch','discover','sign','stage','readiness','export-public']);p.add_argument('--authorization',type=Path,default=Path('release/authorization.json'));p.add_argument('--site',type=Path,default=Path('release-site'));p.add_argument('--candidate',type=Path,default=Path('private-candidate'));p.add_argument('--bundle',type=Path,default=Path('ota-bundle'));p.add_argument('--public-key',type=Path,default=Path('control-public.pem'));args=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('op',choices=['validate','fetch','discover','sign','stage','readiness','export-public','validate-intent']);p.add_argument('--authorization',type=Path,default=Path('release/authorization.json'));p.add_argument('--site',type=Path,default=Path('release-site'));p.add_argument('--candidate',type=Path,default=Path('private-candidate'));p.add_argument('--bundle',type=Path,default=Path('ota-bundle'));p.add_argument('--public-key',type=Path,default=Path('control-public.pem'));args=p.parse_args()
+    if args.op=='validate-intent':validate_intent(rt.load(INTENT));print('Protected release intent schema valid');return
     if args.op=='readiness':readiness(args.site);return
     if args.op=='export-public':
         with tempfile.TemporaryDirectory(prefix='ota-public-key-') as tmp:
