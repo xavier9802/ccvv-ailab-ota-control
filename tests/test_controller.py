@@ -159,4 +159,27 @@ class ControllerTests(unittest.TestCase):
         self.assertIsNone(c.verified_container_root(dict(sbom,packages=sbom['packages']+[dict(sbom['packages'][0])]),image))
         self.assertIsNone(c.verified_container_root(dict(sbom,packages=[dict(sbom['packages'][0],name='other'),sbom['packages'][1]]),image))
 
+    def test_pinned_binary_metadata_fails_closed_on_tampering(self):
+        image='ghcr.io/xavier9802/ccvv-ailab-core@sha256:'+'a'*64
+        name,version=image.rsplit('@',1);rid='SPDXRef-DocumentRoot-Image-fixture';nid='SPDXRef-Package-binary-node-fixture'
+        e=c.BINARY_IDENTITIES['node']
+        p={'SPDXID':nid,'name':e['name'],'versionInfo':e['versionInfo'],'sourceInfo':e['sourceInfo'],'externalRefs':[{'referenceType':'purl','referenceLocator':e['purl']}],'licenseDeclared':'NOASSERTION','licenseConcluded':'NOASSERTION'}
+        root={'SPDXID':rid,'name':name,'versionInfo':version,'primaryPackagePurpose':'CONTAINER','filesAnalyzed':True,'packageVerificationCode':{'packageVerificationCodeValue':'a'*40}}
+        sbom={'SPDXID':'SPDXRef-DOCUMENT','packages':[root,p],'relationships':[{'spdxElementId':'SPDXRef-DOCUMENT','relatedSpdxElement':rid,'relationshipType':'DESCRIBES'},{'spdxElementId':rid,'relatedSpdxElement':nid,'relationshipType':'CONTAINS'}]}
+        import json,copy
+        record={k:e[k] for k in ('version','sha256','upstreamLicense','upstreamCommit')}
+        record.update({'spdxId':nid,'binary':'/usr/local/bin/node','notices':{n:{'path':c.BINARY_NOTICE_ROOT+n,'upstreamGitBlob':b,'sha256':h} for n,(b,h) in e['notices'].items()}})
+        report={'format':1,'image':image,'scope':'upstream-license-metadata','records':{'node':record}}
+        sbom['annotations']=[{'annotator':c.BINARY_ANNOTATOR,'annotationType':'OTHER','comment':json.dumps(report)}]
+        self.assertEqual(c.verified_binary_metadata(sbom,image),{nid})
+        self.assertEqual(c.verified_binary_metadata(sbom,image.replace('a'*64,'b'*64)),set())
+        for key,value in [('sha256','0'*64),('spdxId',rid),('version','999')]:
+            bad=copy.deepcopy(report);bad['records']['node'][key]=value
+            altered=copy.deepcopy(sbom);altered['annotations'][0]['comment']=json.dumps(bad)
+            self.assertEqual(c.verified_binary_metadata(altered,image),set())
+        altered=copy.deepcopy(sbom);altered['annotations']=[]
+        self.assertEqual(c.verified_binary_metadata(altered,image),set())
+        altered=copy.deepcopy(sbom);altered['packages'][1]['sourceInfo']='other'
+        self.assertEqual(c.verified_binary_metadata(altered,image),set())
+
 if __name__=='__main__':unittest.main()

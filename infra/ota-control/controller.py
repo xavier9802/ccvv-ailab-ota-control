@@ -132,6 +132,74 @@ def verified_container_root(sbom,image_ref):
     if not ids-{rid}<=contained or rid in contained:return None
     return rid
 
+# Verified upstream metadata for exact pinned binary records, not a waiver.
+BINARY_ANNOTATOR='Tool: CCVV-AILAB-Binary-Evidence-1'
+BINARY_NOTICE_ROOT='/usr/share/doc/ccvv-ailab/upstream/'
+BINARY_VENDOR_SHA='ac256a1197b47713836348752cca8745012fa779afb9aa0e36ebdd65c7dc91a5'
+BINARY_VENDOR_MODULES_SHA='c7297bf2534160963bfff6747ea07a1072a05fa0c772a9ef410c836ccbceb1c6'
+BINARY_NODE_NOTICE={'Node-v22.23.5-LICENSE.txt':('a640a1f4708257449c53645022c8762488d7261f','c738ae413cf561f174e34f6961f8ca458aae2369a73640dda6234c629b98bcc4')}
+BINARY_DOCKER_NOTICES={
+    'Docker-CLI-v28.5.2-LICENSE.txt':('9c8e20ab85c1d538df580fdf137c933707fc92b1','2d81ea060825006fc8f3fe28aa5dc0ffeb80faf325b612c955229157b8c10dc0'),
+    'Docker-CLI-v28.5.2-NOTICE.txt':('1c40faaec612667a766c3f53e61845d042e8147a','a8c869fbda819afb8d80e0ac19bac52e766bc6c19cb38cf94f52d64c4be2aab6'),
+    'Go-v1.25.3-LICENSE.txt':('2a7cf70da6e498df9c11ab6a5eaa2ddd7af34da4',None),
+    'Go-v1.25.3-PATENTS.txt':('733099041f84fa1e58611ab2e11af51c1f26d1d2',None)}
+BINARY_IDENTITIES={
+    'node':{'name':'node','versionInfo':'22.23.5','purl':'pkg:generic/node@22.23.5',
+            'sourceInfo':'acquired package info from the following paths: /usr/local/bin/node',
+            'sha256':'2f822d544601dfff107f57d945b649d15c5bf6302595735a6bd9cdc7ee9669bd',
+            'version':'22.23.5','notices':BINARY_NODE_NOTICE,
+            'upstreamLicense':'Node.js combined upstream LICENSE, including bundled notices',
+            'upstreamCommit':'60553651579ec33ca1aef9e1eedab2c3855f1f7e'},
+    'docker':{'name':'github.com/docker/cli/cmd/docker','versionInfo':'UNKNOWN','purl':'pkg:golang/github.com/docker/cli/cmd/docker',
+              'sourceInfo':'acquired package info from go module information: /usr/local/bin/docker',
+              'sha256':'6820392e4066adec6915f5e70bba0d287242dd13cae80f401d9a9eaa6361f3c9',
+              'version':'28.5.2','notices':BINARY_DOCKER_NOTICES,
+              'upstreamLicense':'Apache-2.0 (Docker CLI source); retain separate vendor and Go runtime notices',
+              'upstreamCommit':'ecc694264de6b34e4b59d16245603382f22fa813'}}
+def verified_binary_metadata(sbom,image_ref):
+    """Accept only exact package identities with independently pinned image-file evidence.
+
+    The original Syft fields stay NOASSERTION. This is affirmative upstream
+    metadata evidence, not a conclusion that all distribution obligations
+    have been discharged. Missing, substituted or extra evidence fails closed.
+    """
+    try:
+        if not isinstance(image_ref,str) or not re.fullmatch(r'ghcr\.io/xavier9802/ccvv-ailab-(?:core|worker)@sha256:[a-f0-9]{64}',image_ref):
+            return set()
+        if verified_container_root(sbom,image_ref) is None:return set()
+        anns=[a for a in sbom.get('annotations',[]) if isinstance(a,dict) and a.get('annotator')==BINARY_ANNOTATOR]
+        if len(anns)!=1 or anns[0].get('annotationType')!='OTHER':return set()
+        report=json.loads(anns[0]['comment'])
+        if set(report)!= {'format','image','records','scope'} or type(report['format']) is not int or report['format']!=1 or report['image']!=image_ref or report['scope']!='upstream-license-metadata':return set()
+        keys={'node','docker'} if '/ccvv-ailab-worker@' in image_ref else {'node'}
+        records=report['records']
+        if not isinstance(records,dict) or set(records)!=keys:return set()
+        result=set()
+        for key in keys:
+            expected=BINARY_IDENTITIES[key];item=records[key]
+            fields={'spdxId','binary','version','sha256','notices','upstreamLicense','upstreamCommit'}
+            if key=='docker':fields|={'goBuildInfo','vendor'}
+            if not isinstance(item,dict) or set(item)!=fields:return set()
+            if any(item[k]!=expected[k] for k in ('version','sha256','upstreamLicense','upstreamCommit')) or item['binary']!='/usr/local/bin/'+key:return set()
+            packages=[p for p in sbom['packages'] if p.get('name')==expected['name']]
+            if len(packages)!=1:return set()
+            package=packages[0]
+            if item['spdxId']!=package.get('SPDXID') or not isinstance(item['spdxId'],str):return set()
+            if any(package.get(k)!=expected[k] for k in ('versionInfo','sourceInfo')):return set()
+            if [r.get('referenceLocator') for r in package.get('externalRefs',[]) if r.get('referenceType')=='purl']!=[expected['purl']]:return set()
+            if package.get('licenseDeclared')!='NOASSERTION' or package.get('licenseConcluded')!='NOASSERTION':return set()
+            if set(item['notices'])!=set(expected['notices']):return set()
+            for filename,(gitblob,digest) in expected['notices'].items():
+                n=item['notices'][filename]
+                if set(n)!= {'path','sha256','upstreamGitBlob'} or n['path']!=BINARY_NOTICE_ROOT+filename or n['upstreamGitBlob']!=gitblob or not re.fullmatch('[a-f0-9]{64}',n['sha256']) or (digest is not None and n['sha256']!=digest):return set()
+            if key=='docker':
+                go=item['goBuildInfo']
+                if not isinstance(go,str) or len(go)>16384 or not all(s in go for s in (': go1.25.3','\tpath\tgithub.com/docker/cli/cmd/docker','GitCommit=ecc6942','Version=28.5.2','\tbuild\tGOARCH=amd64','\tbuild\tGOOS=linux')):return set()
+                if item['vendor']!={'sourceCommit':'ecc694264de6b34e4b59d16245603382f22fa813','vendorTree':'4435739099930ff73dde5e664713ab10e57a13a2','noticeCount':128,'noticesSha256':BINARY_VENDOR_SHA,'modulesSha256':BINARY_VENDOR_MODULES_SHA}:return set()
+            result.add(item['spdxId'])
+        return result if len(result)==len(keys) else set()
+    except (ValueError,KeyError,TypeError,AttributeError):return set()
+
 def check_auto_evidence(dest,a):
     request=rt.load(dest/'release-request.json')
     require(request==a['request'],'CONTROL_RELEASE_REQUEST_MISMATCH')
@@ -158,9 +226,11 @@ def check_auto_evidence(dest,a):
     for name in sorted(k for k in expected if k.endswith('.spdx.json')):
         sbom=rt.load(dest/name);packages=sbom.get('packages')
         require(isinstance(packages,list) and bool(packages),'CONTROL_IMAGE_SBOM_EMPTY')
-        root_id=verified_container_root(sbom,a['components'][name.removesuffix('.spdx.json')])
+        image_ref=a['components'][name.removesuffix('.spdx.json')]
+        root_id=verified_container_root(sbom,image_ref)
+        binary_ids=verified_binary_metadata(sbom,image_ref)
         for package in packages:
-            if root_id is not None and package.get('SPDXID')==root_id:continue
+            if (root_id is not None and package.get('SPDXID')==root_id) or package.get('SPDXID') in binary_ids:continue
             declared=str(package.get('licenseDeclared') or '').strip()
             concluded=str(package.get('licenseConcluded') or '').strip()
             unknown={'','NOASSERTION','NONE','UNKNOWN','UNLICENSED'}
