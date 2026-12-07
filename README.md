@@ -33,3 +33,6 @@ The existing main-only protected environments must remain:
 - release-publishing: OTA_FEED_TOKEN
 
 No secret is copied into this repository. Keep main protection, required control-ci, admin enforcement, no force-push and no deletion.
+
+## Free-plan release safety status
+The source branch protection check is a temporary fail-closed guard, not a claim that private-main protection is available on GitHub Free. Do not purchase an upgrade or disable the guard. The eventual Free authority policy must preserve protected-control authorization without relying on a paid source branch rule. Discovery uses only the exported, fingerprint-pinned public key; it never receives the private signing key. Public key export and signing are separate steps in the protected environment.

@@ -196,7 +196,7 @@ def require_source_main_protected(token):
     branch=api('/branches/main',token)
     require(branch.get('name')=='main' and branch.get('protected') is True,'CONTROL_SOURCE_MAIN_NOT_PROTECTED')
 
-def discover(site,candidate_dir,authorization):
+def discover(site,candidate_dir,authorization,public_key):
     token=os.environ.pop('SOURCE_ACTIONS_READ_TOKEN','')
     require(bool(token),'CONTROL_SOURCE_READER_REQUIRED')
     require_source_main_protected(token)
@@ -206,7 +206,8 @@ def discover(site,candidate_dir,authorization):
     runs=result.get('workflow_runs',[])
     require(isinstance(runs,list),'CONTROL_RUN_LIST')
     with tempfile.TemporaryDirectory(prefix='control-auto-discover-') as tmp:
-        pub=public_from_secret(Path(tmp));policy=ota.make_policy('stable',os.environ['RELEASE_KEY_ID'])
+        pub=Path(public_key);ota.trusted_public(pub);policy=ota.make_policy('stable',os.environ['RELEASE_KEY_ID'])
+        require(trust.registry(policy,pub) is not None,'CONTROL_TRUST_REGISTRY_REQUIRED')
         highest,current,seen,_=ota.read_history(site,policy,pub)
         latest=site/'stable.json';feed_sha=trust.sha(latest.read_bytes())
         def no_candidate(reason):
@@ -266,9 +267,13 @@ def discover(site,candidate_dir,authorization):
     return False
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('op',choices=['validate','fetch','discover','sign','stage','readiness']);p.add_argument('--authorization',type=Path,default=Path('release/authorization.json'));p.add_argument('--site',type=Path,default=Path('release-site'));p.add_argument('--candidate',type=Path,default=Path('private-candidate'));p.add_argument('--bundle',type=Path,default=Path('ota-bundle'));args=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('op',choices=['validate','fetch','discover','sign','stage','readiness','export-public']);p.add_argument('--authorization',type=Path,default=Path('release/authorization.json'));p.add_argument('--site',type=Path,default=Path('release-site'));p.add_argument('--candidate',type=Path,default=Path('private-candidate'));p.add_argument('--bundle',type=Path,default=Path('ota-bundle'));p.add_argument('--public-key',type=Path,default=Path('control-public.pem'));args=p.parse_args()
     if args.op=='readiness':readiness(args.site);return
-    if args.op=='discover':discover(args.site,args.candidate,args.authorization);return
+    if args.op=='export-public':
+        with tempfile.TemporaryDirectory(prefix='ota-public-key-') as tmp:
+            pub=public_from_secret(Path(tmp));args.public_key.write_bytes(pub.read_bytes())
+        return
+    if args.op=='discover':discover(args.site,args.candidate,args.authorization,args.public_key);return
     a=read_auth(args.authorization)
     if args.op=='validate':print('Public authorization schema valid');return
     if args.op=='fetch':

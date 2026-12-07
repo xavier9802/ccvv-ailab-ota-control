@@ -126,4 +126,12 @@ class ControllerTests(unittest.TestCase):
         with patch.object(c,'api',return_value={'name':'main','protected':True}):
             c.require_source_main_protected('read-only-token')
 
+    def test_discovery_public_key_does_not_need_signing_secret(self):
+        # Exported key bytes must still match the pinned fingerprint.
+        with patch.dict(os.environ,{'RELEASE_PUBLIC_KEY_SHA256':trust.sha(self.newpub.read_bytes())},clear=True):
+            ota.trusted_public(self.newpub)
+            self.assertNotIn('OTA_ED25519_PRIVATE_KEY',os.environ)
+            with self.assertRaisesRegex(rt.Reject,'TRUSTED_PUBLIC_KEY_FINGERPRINT_MISMATCH'):
+                ota.trusted_public(self.oldpub)
+
 if __name__=='__main__':unittest.main()
