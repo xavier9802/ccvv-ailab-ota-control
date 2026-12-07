@@ -213,7 +213,7 @@ def discover(site,candidate_dir,authorization):
         if run.get('event') not in ('push','workflow_dispatch'):return no_candidate('SOURCE_RELEASE_EVENT_UNSUPPORTED')
         if True:
             run_id=run.get('id');attempt=run.get('run_attempt')
-            if type(run_id) is not int or type(attempt) is not int:continue
+            if type(run_id) is not int or type(attempt) is not int:return no_candidate('SOURCE_RUN_ID_INVALID')
             artifacts=api('/actions/runs/'+str(run_id)+'/artifacts?per_page=100',token).get('artifacts',[])
             artifact=next((x for x in artifacts if x.get('name')=='private-release-candidate' and x.get('expired') is False),None)
             if artifact is None:return no_candidate('LATEST_SOURCE_RELEASE_ARTIFACT_MISSING')
