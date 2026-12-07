@@ -120,4 +120,31 @@ class ControllerTests(unittest.TestCase):
         (dest/'performance.json').write_text('{}')
         with self.assertRaisesRegex(rt.Reject,'CONTROL_GATE_EVIDENCE_HASH'):c.check_auto_evidence(dest,auth)
 
+    def test_free_authority_intent_binds_exact_commit_request_and_feed(self):
+        now=int(time.time())
+        request=dict(self.auth['request'],version='0.5.0',stage='stable',waivers={},catchupCompatibility=None)
+        auth=dict(self.auth,request=request,autoRelease=True)
+        intent={'format':1,'sourceCommit':auth['sourceCommit'],'version':'0.5.0','requestSha256':trust.sha(rt.encode(request)),'expectedFeedSequence':auth['expectedFeedSequence'],'expectedFeedSha256':auth['expectedFeedSha256'],'issuedAt':now-1,'expiresAt':now+600}
+        c.check_intent(auth,intent)
+        with self.assertRaisesRegex(rt.Reject,'CONTROL_INTENT_CANDIDATE_MISMATCH'):
+            c.check_intent(dict(auth,sourceCommit='f'*40),intent)
+        with self.assertRaisesRegex(rt.Reject,'CONTROL_INTENT_CANDIDATE_MISMATCH'):
+            c.check_intent(dict(auth,request=dict(request,notes='Changed release request')),intent)
+        with self.assertRaisesRegex(rt.Reject,'CONTROL_INTENT_FEED_MISMATCH'):
+            c.check_intent(dict(auth,expectedFeedSequence=auth['expectedFeedSequence']+1),intent)
+        with self.assertRaisesRegex(rt.Reject,'CONTROL_INTENT_EXPIRED'):
+            c.validate_intent(dict(intent,expiresAt=now-1))
+        self.assertEqual(c.validate_intent(intent,now=now+900,check_expiry=False),intent)
+        with patch.object(c,'INTENT',self.d/'missing-intent.json'):
+            with self.assertRaisesRegex(rt.Reject,'CONTROL_INTENT_REQUIRED'):
+                c.check_auto_intent(auth)
+
+    def test_discovery_public_key_does_not_need_signing_secret(self):
+        # Exported key bytes must still match the pinned fingerprint.
+        with patch.dict(os.environ,{'RELEASE_PUBLIC_KEY_SHA256':trust.sha(self.newpub.read_bytes())},clear=True):
+            ota.trusted_public(self.newpub)
+            self.assertNotIn('OTA_ED25519_PRIVATE_KEY',os.environ)
+            with self.assertRaisesRegex(rt.Reject,'TRUSTED_PUBLIC_KEY_FINGERPRINT_MISMATCH'):
+                ota.trusted_public(self.oldpub)
+
 if __name__=='__main__':unittest.main()

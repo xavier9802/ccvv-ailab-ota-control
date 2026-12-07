@@ -3,6 +3,9 @@ on:
   schedule:
     - cron: '*/5 * * * *'
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['release/intent.json']
 
 permissions:
   contents: read
@@ -28,15 +31,19 @@ jobs:
           python-version: '3.12'
       - name: Clone and pin current signed feed
         run: git clone --depth 1 --no-tags https://github.com/xavier9802/ccvv-ailab-releases.git release-site
+      - name: Export pinned public key for discovery
+        env:
+          OTA_ED25519_PRIVATE_KEY: ${{ secrets.OTA_ED25519_PRIVATE_KEY }}
+          RELEASE_PUBLIC_KEY_SHA256: ${{ vars.RELEASE_PUBLIC_KEY_SHA256 }}
+        run: python3 infra/ota-control/controller.py export-public --public-key control-public.pem
       - name: Discover newest passing private candidate
         id: discover
         env:
           SOURCE_ACTIONS_READ_TOKEN: ${{ secrets.SOURCE_ACTIONS_READ_TOKEN }}
-          OTA_ED25519_PRIVATE_KEY: ${{ secrets.OTA_ED25519_PRIVATE_KEY }}
           RELEASE_KEY_ID: ${{ vars.RELEASE_KEY_ID }}
           RELEASE_PUBLIC_KEY_SHA256: ${{ vars.RELEASE_PUBLIC_KEY_SHA256 }}
           OTA_TRUST_REGISTRY: ${{ vars.OTA_TRUST_REGISTRY }}
-        run: python3 infra/ota-control/controller.py discover --site release-site --candidate private-candidate --authorization auto-authorization.json
+        run: python3 infra/ota-control/controller.py discover --site release-site --candidate private-candidate --authorization auto-authorization.json --public-key control-public.pem
       - name: Sign exact candidate in isolated environment
         if: steps.discover.outputs.ready == 'true'
         env:
