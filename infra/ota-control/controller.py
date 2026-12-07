@@ -115,6 +115,26 @@ def check_auto_evidence(dest,a):
     evidence=gates.get('evidence');require(isinstance(evidence,dict) and set(evidence)==expected,'CONTROL_GATE_EVIDENCE_SET')
     for name,value in evidence.items():
         require(isinstance(value,str) and HEX.fullmatch(value) and trust.sha((dest/name).read_bytes())==value,'CONTROL_GATE_EVIDENCE_HASH')
+    log=(dest/'ci-tests.log').read_text(encoding='utf-8',errors='replace')
+    require('PASS: real combined PostgreSQL + filesystem upgrade' in log and 'PASS: actual shared runtime build' in log,'CONTROL_STAGING_UPGRADE_EVIDENCE')
+    require('failed-health rollback' in log and 'explicit version-and-state rollback' in log,'CONTROL_ROLLBACK_EVIDENCE')
+    require('Chrome hydration, Server Action, scoped PWA registration and offline resource' in log and 'V5 PWA contract' in log,'CONTROL_PWA_EVIDENCE')
+    require('verified backup/restore' in log and 'real app-role custom archive restore' in log and 'retained disabled original database' in log,'CONTROL_BACKUP_RESTORE_EVIDENCE')
+    require('real non-root read-only Docker' in log and 'scoped role, cross-database isolation' in log,'CONTROL_SECURITY_EVIDENCE')
+    performance=rt.load(dest/'performance.json')
+    pc=performance.get('container',{})
+    require(performance.get('format')==1 and type(pc.get('memoryLimitBytes')) is int and 0<pc['memoryLimitBytes']<=2*1024**3 and type(pc.get('nanoCpus')) is int and pc['nanoCpus']>0 and pc.get('oomKilled') is False and pc.get('restartCount')==0 and bool(performance.get('stats',{}).get('MemUsage')),'CONTROL_PERFORMANCE_EVIDENCE')
+    security=rt.load(dest/'security-evidence.json')
+    require(security.get('format')==1 and security.get('sourceCommit')==a['sourceCommit'] and security.get('dependencyAudit')=='PASS' and security.get('unitIntegrationTests')=='PASS' and security.get('containerIsolation')=='PASS','CONTROL_SECURITY_ATTESTATION')
+    license_report=rt.load(dest/'license-report.json')
+    require(license_report.get('status')=='PASS' and license_report.get('blockedCount')==0,'CONTROL_SOURCE_LICENSE_GATE')
+    for name in sorted(k for k in expected if k.endswith('.spdx.json')):
+        sbom=rt.load(dest/name);packages=sbom.get('packages')
+        require(isinstance(packages,list) and bool(packages),'CONTROL_IMAGE_SBOM_EMPTY')
+        for package in packages:
+            declared=str(package.get('licenseDeclared') or '').strip()
+            concluded=str(package.get('licenseConcluded') or '').strip()
+            require(declared not in ('','NOASSERTION','NONE') or concluded not in ('','NOASSERTION','NONE') or bool(package.get('licenseInfoInFiles')),'CONTROL_IMAGE_LICENSE_UNKNOWN')
     checks=gates.get('checks');require(isinstance(checks,dict) and set(checks)==ota.FINAL_GATES,'CONTROL_GATE_SET')
     mapping={
       'stagingUpgrade':['ci-tests.log'],
@@ -184,14 +204,19 @@ def discover(site,candidate_dir,authorization):
         pub=public_from_secret(Path(tmp));policy=ota.make_policy('stable',os.environ['RELEASE_KEY_ID'])
         highest,current,seen,_=ota.read_history(site,policy,pub)
         latest=site/'stable.json';feed_sha=trust.sha(latest.read_bytes())
-        for run in runs:
-            if run.get('head_branch')!='main' or run.get('status')!='completed' or run.get('conclusion')!='success':continue
-            if (run.get('head_repository') or {}).get('full_name')!=SOURCE or (run.get('repository') or {}).get('full_name')!=SOURCE:continue
+        def no_candidate(reason):
+            with open(os.environ['GITHUB_OUTPUT'],'a') as f:f.write('ready=false\n')
+            print(reason);return False
+        run=next((x for x in runs if x.get('head_branch')=='main' and (x.get('head_repository') or {}).get('full_name')==SOURCE and (x.get('repository') or {}).get('full_name')==SOURCE),None)
+        if run is None:return no_candidate('NO_SOURCE_RELEASE_RUN')
+        if run.get('status')!='completed' or run.get('conclusion')!='success':return no_candidate('LATEST_SOURCE_RELEASE_NOT_SUCCESSFUL')
+        if run.get('event') not in ('push','workflow_dispatch'):return no_candidate('SOURCE_RELEASE_EVENT_UNSUPPORTED')
+        if True:
             run_id=run.get('id');attempt=run.get('run_attempt')
             if type(run_id) is not int or type(attempt) is not int:continue
             artifacts=api('/actions/runs/'+str(run_id)+'/artifacts?per_page=100',token).get('artifacts',[])
             artifact=next((x for x in artifacts if x.get('name')=='private-release-candidate' and x.get('expired') is False),None)
-            if artifact is None:continue
+            if artifact is None:return no_candidate('LATEST_SOURCE_RELEASE_ARTIFACT_MISSING')
             digest=artifact.get('digest','')
             require(isinstance(digest,str) and digest.startswith('sha256:') and HEX.fullmatch(digest[7:]),'CONTROL_ARTIFACT_DIGEST')
             a0={'sourceCommit':run['head_sha'],'runId':run_id,'runAttempt':attempt,'artifactId':artifact['id'],
@@ -210,7 +235,7 @@ def discover(site,candidate_dir,authorization):
                 request=rt.parse(z.read('release-request.json'));gates=rt.parse(z.read('release-gates.json'))
             candidate_sha=trust.sha(candidate_raw)
             require(candidate.get('sourceCommit')==run['head_sha'] and candidate.get('run')==str(run_id)+'-'+str(attempt),'CONTROL_CANDIDATE_PROVENANCE')
-            require(candidate.get('version') not in seen,'CONTROL_VERSION_ALREADY_PUBLISHED')
+            if candidate.get('version') in seen:return no_candidate('CANDIDATE_ALREADY_PUBLISHED')
             ota.validate_request(request,candidate.get('version'))
             require(request.get('stage')=='stable' and request.get('channel')=='stable' and request.get('waivers')=={} and request.get('catchupCompatibility') is None,'CONTROL_STABLE_ZERO_WAIVER_REQUIRED')
             require(gates.get('status')=='PASS' and gates.get('sourceCommit')==run['head_sha'] and gates.get('run')==candidate['run'] and gates.get('candidateSha256')==candidate_sha,'CONTROL_AUTOMATED_GATES_BLOCKED')
