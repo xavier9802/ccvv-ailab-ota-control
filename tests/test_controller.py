@@ -111,7 +111,7 @@ class ControllerTests(unittest.TestCase):
         mapping={'stagingUpgrade':['ci-tests.log'],'rollbackCompatibility':['ci-tests.log'],'performance':['performance.json'],'pwa':['ci-tests.log'],'security':['ci-tests.log','security-evidence.json'],'imageLicenses':['license-report.json','core.spdx.json'],'backupRestore':['ci-tests.log']}
         checks={}
         for name,items in mapping.items():
-            material=''.join(k+':'+evidence[k]+'\\n' for k in sorted(items))
+            material=''.join(k+':'+evidence[k]+'\n' for k in sorted(items))
             checks[name]={'status':'PASS','evidenceSha256':rt.sha(material.encode())}
         gates={'format':1,'sourceCommit':'b'*40,'run':'123-1','candidateSha256':candidate_sha,'checks':checks,'evidence':evidence,'status':'PASS','errors':[],'scope':{}}
         (dest/'release-request.json').write_bytes(rt.encode(request));(dest/'release-gates.json').write_bytes(rt.encode(gates))
