@@ -134,7 +134,10 @@ def check_auto_evidence(dest,a):
         for package in packages:
             declared=str(package.get('licenseDeclared') or '').strip()
             concluded=str(package.get('licenseConcluded') or '').strip()
-            require(declared not in ('','NOASSERTION','NONE') or concluded not in ('','NOASSERTION','NONE') or bool(package.get('licenseInfoInFiles')),'CONTROL_IMAGE_LICENSE_UNKNOWN')
+            unknown={'','NOASSERTION','NONE','UNKNOWN','UNLICENSED'}
+            raw_info=package.get('licenseInfoInFiles') or []
+            known_info=isinstance(raw_info,list) and any(isinstance(v,str) and v.strip().upper() not in unknown for v in raw_info)
+            require(declared.upper() not in unknown or concluded.upper() not in unknown or known_info,'CONTROL_IMAGE_LICENSE_UNKNOWN')
     checks=gates.get('checks');require(isinstance(checks,dict) and set(checks)==ota.FINAL_GATES,'CONTROL_GATE_SET')
     mapping={
       'stagingUpgrade':['ci-tests.log'],
@@ -197,7 +200,7 @@ def readiness(site):
 INTENT=Path('release/intent.json')
 INTENT_FIELDS={'format','sourceCommit','version','requestSha256','expectedFeedSequence','expectedFeedSha256','issuedAt','expiresAt'}
 
-def validate_intent(intent,now=None):
+def validate_intent(intent,now=None,check_expiry=True):
     now=int(time.time()) if now is None else now
     require(isinstance(intent,dict) and set(intent)==INTENT_FIELDS and type(intent['format']) is int and intent['format']==1,'CONTROL_INTENT_FIELDS')
     require(isinstance(intent['sourceCommit'],str) and SHA.fullmatch(intent['sourceCommit']),'CONTROL_INTENT_COMMIT')
@@ -206,7 +209,8 @@ def validate_intent(intent,now=None):
         require(isinstance(intent[key],str) and HEX.fullmatch(intent[key]) and intent[key]!='0'*64,'CONTROL_INTENT_DIGEST')
     require(type(intent['expectedFeedSequence']) is int and 4<=intent['expectedFeedSequence']<2**31-1,'CONTROL_INTENT_SEQUENCE')
     issued,expires=intent['issuedAt'],intent['expiresAt']
-    require(type(issued) is int and type(expires) is int and issued<=now<expires and 0<expires-issued<=7*86400,'CONTROL_INTENT_EXPIRED')
+    require(type(issued) is int and type(expires) is int and 0<expires-issued<=7*86400,'CONTROL_INTENT_EXPIRED')
+    if check_expiry:require(issued<=now<expires,'CONTROL_INTENT_EXPIRED')
     return intent
 
 def check_intent(a,intent):
@@ -233,8 +237,7 @@ def discover(site,candidate_dir,authorization,public_key):
     intent=rt.load(INTENT)
     # A protected-control intent authorizes an immutable commit, not arbitrary
     # future writes to the private main branch. No paid branch rule is assumed.
-    branch=api('/branches/main',token)
-    require(branch.get('name')=='main' and (branch.get('commit') or {}).get('sha')==intent.get('sourceCommit'),'CONTROL_INTENT_SOURCE_HEAD_CHANGED')
+    validate_intent(intent,check_expiry=False)
     workflow=api('/actions/workflows/ota-release.yml',token)
     require(workflow.get('path')=='.github/workflows/ota-release.yml','CONTROL_WORKFLOW_ID')
     result=api('/actions/workflows/'+str(workflow['id'])+'/runs?branch=main&per_page=20',token)
@@ -248,7 +251,10 @@ def discover(site,candidate_dir,authorization,public_key):
         def no_candidate(reason):
             with open(os.environ['GITHUB_OUTPUT'],'a') as f:f.write('ready=false\n')
             print(reason);return False
-        if intent.get('version') in seen:return no_candidate('INTENT_ALREADY_PUBLISHED')
+        if intent['version'] in seen:return no_candidate('INTENT_ALREADY_PUBLISHED')
+        if not intent['issuedAt']<=int(time.time())<intent['expiresAt']:return no_candidate('INTENT_INACTIVE')
+        branch=api('/branches/main',token)
+        if branch.get('name')!='main' or (branch.get('commit') or {}).get('sha')!=intent['sourceCommit']:return no_candidate('INTENT_SOURCE_HEAD_CHANGED')
         validate_intent(intent)
         require(highest==intent['expectedFeedSequence'] and feed_sha==intent['expectedFeedSha256'],'CONTROL_INTENT_FEED_MISMATCH')
         run=next((x for x in runs if x.get('head_branch')=='main' and x.get('head_sha')==intent['sourceCommit'] and (x.get('head_repository') or {}).get('full_name')==SOURCE and (not (x.get('repository') or {}).get('full_name') or (x.get('repository') or {}).get('full_name')==SOURCE)),None)
@@ -307,7 +313,7 @@ def discover(site,candidate_dir,authorization,public_key):
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('op',choices=['validate','fetch','discover','sign','stage','readiness','export-public','validate-intent']);p.add_argument('--authorization',type=Path,default=Path('release/authorization.json'));p.add_argument('--site',type=Path,default=Path('release-site'));p.add_argument('--candidate',type=Path,default=Path('private-candidate'));p.add_argument('--bundle',type=Path,default=Path('ota-bundle'));p.add_argument('--public-key',type=Path,default=Path('control-public.pem'));args=p.parse_args()
-    if args.op=='validate-intent':validate_intent(rt.load(INTENT));print('Protected release intent schema valid');return
+    if args.op=='validate-intent':validate_intent(rt.load(INTENT),check_expiry=False);print('Protected release intent schema valid');return
     if args.op=='readiness':readiness(args.site);return
     if args.op=='export-public':
         with tempfile.TemporaryDirectory(prefix='ota-public-key-') as tmp:

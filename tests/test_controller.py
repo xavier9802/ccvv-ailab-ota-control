@@ -134,6 +134,7 @@ class ControllerTests(unittest.TestCase):
             c.check_intent(dict(auth,expectedFeedSequence=auth['expectedFeedSequence']+1),intent)
         with self.assertRaisesRegex(rt.Reject,'CONTROL_INTENT_EXPIRED'):
             c.validate_intent(dict(intent,expiresAt=now-1))
+        self.assertEqual(c.validate_intent(intent,now=now+900,check_expiry=False),intent)
         with patch.object(c,'INTENT',self.d/'missing-intent.json'):
             with self.assertRaisesRegex(rt.Reject,'CONTROL_INTENT_REQUIRED'):
                 c.check_auto_intent(auth)
