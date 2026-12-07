@@ -228,6 +228,7 @@ def discover(site,candidate_dir,authorization):
                 infos=z.infolist();names=[i.filename for i in infos]
                 require(len(infos)<=20 and len(names)==len(set(names)) and all(n==Path(n).name and not n.startswith('/') for n in names),'CONTROL_ARCHIVE_FILESET')
                 require({'candidate.json','release-request.json','release-gates.json'}<=set(names),'CONTROL_AUTO_FILES_MISSING')
+                require(sum(i.file_size for i in infos)<=LIMIT,'CONTROL_ARCHIVE_EXPANSION')
                 for info in infos:
                     mode=(info.external_attr>>16)&0xffff
                     require(not info.is_dir() and stat.S_IFMT(mode) in (0,stat.S_IFREG) and not info.flag_bits&1 and info.file_size<=64*1024*1024,'CONTROL_ARCHIVE_ENTRY')
