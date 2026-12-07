@@ -1,19 +1,24 @@
-name: OTA protected automatic release
+name: OTA autonomous signed release
 on:
-  push:
-    branches: [main]
-    paths: ['release/authorization.json']
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
 permissions:
   contents: read
 concurrency:
-  group: ccvv-ota-publication
+  group: ccvv-ota-autonomous-publication
   cancel-in-progress: false
+
 jobs:
   sign:
     if: ${{ github.repository == 'xavier9802/ccvv-ailab-ota-control' && !github.event.repository.private && github.ref == 'refs/heads/main' && github.ref_protected }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: ota-signing
+    outputs:
+      ready: ${{ steps.discover.outputs.ready }}
+      version: ${{ steps.discover.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -21,28 +26,34 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.12'
-      - name: Validate authorization
-        run: python3 infra/ota-control/controller.py validate
-      - name: Download and verify approved private artifact
+      - name: Clone and pin current signed feed
+        run: git clone --depth 1 --no-tags https://github.com/xavier9802/ccvv-ailab-releases.git release-site
+      - name: Discover newest passing private candidate
+        id: discover
         env:
           SOURCE_ACTIONS_READ_TOKEN: ${{ secrets.SOURCE_ACTIONS_READ_TOKEN }}
-        run: python3 infra/ota-control/controller.py fetch
-      - name: Clone public release feed
-        run: git clone --depth 1 --no-tags https://github.com/xavier9802/ccvv-ailab-releases.git release-site
-      - name: Sign only the pinned candidate
+          OTA_ED25519_PRIVATE_KEY: ${{ secrets.OTA_ED25519_PRIVATE_KEY }}
+          RELEASE_KEY_ID: ${{ vars.RELEASE_KEY_ID }}
+          RELEASE_PUBLIC_KEY_SHA256: ${{ vars.RELEASE_PUBLIC_KEY_SHA256 }}
+          OTA_TRUST_REGISTRY: ${{ vars.OTA_TRUST_REGISTRY }}
+        run: python3 infra/ota-control/controller.py discover --site release-site --candidate private-candidate --authorization auto-authorization.json
+      - name: Sign exact candidate in isolated environment
+        if: steps.discover.outputs.ready == 'true'
         env:
           OTA_ED25519_PRIVATE_KEY: ${{ secrets.OTA_ED25519_PRIVATE_KEY }}
           RELEASE_KEY_ID: ${{ vars.RELEASE_KEY_ID }}
           RELEASE_PUBLIC_KEY_SHA256: ${{ vars.RELEASE_PUBLIC_KEY_SHA256 }}
           OTA_TRUST_REGISTRY: ${{ vars.OTA_TRUST_REGISTRY }}
-        run: python3 infra/ota-control/controller.py sign
-      - name: Remove private candidate before uploading public signatures
+        run: python3 infra/ota-control/controller.py sign --site release-site --candidate private-candidate --bundle ota-bundle --authorization auto-authorization.json
+      - name: Remove private candidate before publishing public signatures
         if: always()
         run: rm -rf -- private-candidate
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: steps.discover.outputs.ready == 'true'
         with:
           name: public-signed-ota
           path: |
+            auto-authorization.json
             ota-bundle/signed.json
             ota-bundle/release-public.pem
             ota-bundle/policy.json
@@ -50,9 +61,10 @@ jobs:
             ota-bundle/from-*.json
           if-no-files-found: error
           retention-days: 7
+
   publish:
     needs: sign
-    if: ${{ github.repository == 'xavier9802/ccvv-ailab-ota-control' && !github.event.repository.private && github.ref == 'refs/heads/main' && github.ref_protected }}
+    if: ${{ needs.sign.outputs.ready == 'true' && github.repository == 'xavier9802/ccvv-ailab-ota-control' && !github.event.repository.private && github.ref == 'refs/heads/main' && github.ref_protected }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: release-publishing
@@ -69,15 +81,15 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: public-signed-ota
-          path: ota-bundle
-      - name: Verify exact authorization, history and signed routes
+          path: .
+      - name: Verify exact authorization, signed history and publication routes
         env:
           RELEASE_KEY_ID: ${{ vars.RELEASE_KEY_ID }}
           RELEASE_PUBLIC_KEY_SHA256: ${{ vars.RELEASE_PUBLIC_KEY_SHA256 }}
           OTA_TRUST_REGISTRY: ${{ vars.OTA_TRUST_REGISTRY }}
         run: |
           git clone --depth 1 --no-tags https://github.com/xavier9802/ccvv-ailab-releases.git release-site
-          python3 infra/ota-control/controller.py stage
+          python3 infra/ota-control/controller.py stage --site release-site --bundle ota-bundle --authorization auto-authorization.json
       - name: Publish using feed-only credential
         env:
           OTA_FEED_TOKEN: ${{ secrets.OTA_FEED_TOKEN }}

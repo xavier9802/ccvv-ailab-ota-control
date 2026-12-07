@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Trusted controller. Never execute code from the private source artifact."""
-import argparse, hashlib, json, os, re, stat, subprocess, sys, tempfile, urllib.request, urllib.error, zipfile
+import argparse, hashlib, json, os, re, stat, subprocess, sys, tempfile, time, urllib.request, urllib.error, zipfile
 from pathlib import Path
 from urllib.parse import urlsplit
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'release-toolkit'))
@@ -16,7 +16,8 @@ LIMIT=160*1024*1024
 FIELDS={'format','sourceCommit','runId','runAttempt','artifactId','artifactSha256','candidateSha256','components','expectedFeedSequence','expectedFeedSha256','request'}
 def read_auth(path):
     a=rt.load(path)
-    require(isinstance(a,dict) and set(a) in (FIELDS,FIELDS|{'finalReview'}) and type(a['format']) is int and a['format']==1,'CONTROL_AUTH_FIELDS')
+    require(isinstance(a,dict) and set(a) in (FIELDS,FIELDS|{'finalReview'},FIELDS|{'finalReview','autoRelease'}) and type(a['format']) is int and a['format']==1,'CONTROL_AUTH_FIELDS')
+    if 'autoRelease' in a:require(a['autoRelease'] is True,'CONTROL_AUTO_RELEASE_FLAG')
     require(isinstance(a['sourceCommit'],str) and SHA.fullmatch(a['sourceCommit']),'CONTROL_SOURCE_COMMIT')
     for k in ('runId','runAttempt','artifactId'):
         require(type(a[k]) is int and 0<a[k]<2**53,'CONTROL_RUN_ID')
@@ -80,6 +81,7 @@ def safe_extract(archive,dest,a):
     kinds=set(a['components'])
     expected={'candidate.json','ci-tests.log','license-report.json','sbom.spdx.json','THIRD_PARTY_NOTICES.txt'}|{k+'.spdx.json' for k in kinds}|{k+'.image.json' for k in kinds}
     optional={k+'.build.json' for k in kinds}
+    if a.get('autoRelease') is True:expected|={'performance.json','security-evidence.json','release-request.json','release-gates.json'}
     dest.mkdir(mode=0o700)
     with zipfile.ZipFile(archive) as z:
         infos=z.infolist();names=[i.filename for i in infos]
@@ -100,7 +102,55 @@ def safe_extract(archive,dest,a):
 def check_candidate(dest,a):
     candidate,sha=rt.candidate(dest/'candidate.json')
     require(sha==a['candidateSha256'] and candidate['version']==a['request']['version'] and candidate['components']==a['components'] and candidate['sourceCommit']==a['sourceCommit'] and candidate['run']==str(a['runId'])+'-'+str(a['runAttempt']),'CONTROL_CANDIDATE_AUTH_MISMATCH')
+    if a.get('autoRelease') is True:check_auto_evidence(dest,a)
     return candidate
+
+def check_auto_evidence(dest,a):
+    request=rt.load(dest/'release-request.json')
+    require(request==a['request'],'CONTROL_RELEASE_REQUEST_MISMATCH')
+    gates=rt.load(dest/'release-gates.json')
+    require(isinstance(gates,dict) and gates.get('format')==1 and gates.get('status')=='PASS' and gates.get('errors')==[],'CONTROL_AUTOMATED_GATES_BLOCKED')
+    require(gates.get('sourceCommit')==a['sourceCommit'] and gates.get('run')==str(a['runId'])+'-'+str(a['runAttempt']) and gates.get('candidateSha256')==a['candidateSha256'],'CONTROL_GATE_CANDIDATE_BINDING')
+    expected={'ci-tests.log','performance.json','security-evidence.json','license-report.json'}|{k+'.spdx.json' for k in a['components']}
+    evidence=gates.get('evidence');require(isinstance(evidence,dict) and set(evidence)==expected,'CONTROL_GATE_EVIDENCE_SET')
+    for name,value in evidence.items():
+        require(isinstance(value,str) and HEX.fullmatch(value) and trust.sha((dest/name).read_bytes())==value,'CONTROL_GATE_EVIDENCE_HASH')
+    log=(dest/'ci-tests.log').read_text(encoding='utf-8',errors='replace')
+    require('PASS: real combined PostgreSQL + filesystem upgrade' in log and 'PASS: actual shared runtime build' in log,'CONTROL_STAGING_UPGRADE_EVIDENCE')
+    require('failed-health rollback' in log and 'explicit version-and-state rollback' in log,'CONTROL_ROLLBACK_EVIDENCE')
+    require('Chrome hydration, Server Action, scoped PWA registration and offline resource' in log and 'V5 PWA contract' in log,'CONTROL_PWA_EVIDENCE')
+    require('verified backup/restore' in log and 'real app-role custom archive restore' in log and 'retained disabled original database' in log,'CONTROL_BACKUP_RESTORE_EVIDENCE')
+    require('real non-root read-only Docker' in log and 'scoped role, cross-database isolation' in log,'CONTROL_SECURITY_EVIDENCE')
+    performance=rt.load(dest/'performance.json')
+    pc=performance.get('container',{})
+    require(performance.get('format')==1 and type(pc.get('memoryLimitBytes')) is int and 0<pc['memoryLimitBytes']<=2*1024**3 and type(pc.get('nanoCpus')) is int and pc['nanoCpus']>0 and pc.get('oomKilled') is False and pc.get('restartCount')==0 and bool(performance.get('stats',{}).get('MemUsage')),'CONTROL_PERFORMANCE_EVIDENCE')
+    security=rt.load(dest/'security-evidence.json')
+    require(security.get('format')==1 and security.get('sourceCommit')==a['sourceCommit'] and security.get('dependencyAudit')=='PASS' and security.get('unitIntegrationTests')=='PASS' and security.get('containerIsolation')=='PASS','CONTROL_SECURITY_ATTESTATION')
+    license_report=rt.load(dest/'license-report.json')
+    require(license_report.get('status')=='PASS' and license_report.get('blockedCount')==0,'CONTROL_SOURCE_LICENSE_GATE')
+    for name in sorted(k for k in expected if k.endswith('.spdx.json')):
+        sbom=rt.load(dest/name);packages=sbom.get('packages')
+        require(isinstance(packages,list) and bool(packages),'CONTROL_IMAGE_SBOM_EMPTY')
+        for package in packages:
+            declared=str(package.get('licenseDeclared') or '').strip()
+            concluded=str(package.get('licenseConcluded') or '').strip()
+            require(declared not in ('','NOASSERTION','NONE') or concluded not in ('','NOASSERTION','NONE') or bool(package.get('licenseInfoInFiles')),'CONTROL_IMAGE_LICENSE_UNKNOWN')
+    checks=gates.get('checks');require(isinstance(checks,dict) and set(checks)==ota.FINAL_GATES,'CONTROL_GATE_SET')
+    mapping={
+      'stagingUpgrade':['ci-tests.log'],
+      'rollbackCompatibility':['ci-tests.log'],
+      'performance':['performance.json'],
+      'pwa':['ci-tests.log'],
+      'security':['ci-tests.log','security-evidence.json'],
+      'imageLicenses':['license-report.json']+sorted(k for k in expected if k.endswith('.spdx.json')),
+      'backupRestore':['ci-tests.log']}
+    for name,files in mapping.items():
+        item=checks[name];require(isinstance(item,dict) and set(item)=={'status','evidenceSha256'} and item['status']=='PASS','CONTROL_GATE_NOT_PASSED')
+        material=''.join(k+':'+evidence[k]+'\n' for k in sorted(files))
+        require(hashlib.sha256(material.encode()).hexdigest()==item['evidenceSha256'],'CONTROL_GATE_DIGEST_MISMATCH')
+    review=a.get('finalReview');require(isinstance(review,dict) and review.get('reviewer')=='automated-release-gates' and review.get('checks')==checks,'CONTROL_AUTOMATED_REVIEW_MISMATCH')
+    return gates
+
 def public_from_secret(directory):
     pem=os.environ.get('OTA_ED25519_PRIVATE_KEY','')
     require(bool(pem) and len(pem)<8192,'OTA_SIGNING_KEY_NOT_CONFIGURED')
@@ -142,9 +192,78 @@ def readiness(site):
         require(trust.registry(policy,pub) is not None,'CONTROL_TRUST_REGISTRY_REQUIRED')
         seq,current,_,_=ota.read_history(site,policy,pub)
         print('Trusted signing key and signed history verified:',current['version'],seq)
+def discover(site,candidate_dir,authorization):
+    token=os.environ.pop('SOURCE_ACTIONS_READ_TOKEN','')
+    require(bool(token),'CONTROL_SOURCE_READER_REQUIRED')
+    workflow=api('/actions/workflows/ota-release.yml',token)
+    require(workflow.get('path')=='.github/workflows/ota-release.yml','CONTROL_WORKFLOW_ID')
+    result=api('/actions/workflows/'+str(workflow['id'])+'/runs?branch=main&per_page=20',token)
+    runs=result.get('workflow_runs',[])
+    require(isinstance(runs,list),'CONTROL_RUN_LIST')
+    with tempfile.TemporaryDirectory(prefix='control-auto-discover-') as tmp:
+        pub=public_from_secret(Path(tmp));policy=ota.make_policy('stable',os.environ['RELEASE_KEY_ID'])
+        highest,current,seen,_=ota.read_history(site,policy,pub)
+        latest=site/'stable.json';feed_sha=trust.sha(latest.read_bytes())
+        def no_candidate(reason):
+            with open(os.environ['GITHUB_OUTPUT'],'a') as f:f.write('ready=false\n')
+            print(reason);return False
+        run=next((x for x in runs if x.get('head_branch')=='main' and (x.get('head_repository') or {}).get('full_name')==SOURCE and (not (x.get('repository') or {}).get('full_name') or (x.get('repository') or {}).get('full_name')==SOURCE)),None)
+        if run is None:return no_candidate('NO_SOURCE_RELEASE_RUN')
+        if run.get('status')!='completed' or run.get('conclusion')!='success':return no_candidate('LATEST_SOURCE_RELEASE_NOT_SUCCESSFUL')
+        if run.get('event') not in ('push','workflow_dispatch'):return no_candidate('SOURCE_RELEASE_EVENT_UNSUPPORTED')
+        if True:
+            run_id=run.get('id');attempt=run.get('run_attempt')
+            if type(run_id) is not int or type(attempt) is not int:return no_candidate('SOURCE_RUN_ID_INVALID')
+            artifacts=api('/actions/runs/'+str(run_id)+'/artifacts?per_page=100',token).get('artifacts',[])
+            artifact=next((x for x in artifacts if x.get('name')=='private-release-candidate' and x.get('expired') is False),None)
+            if artifact is None:return no_candidate('LATEST_SOURCE_RELEASE_ARTIFACT_MISSING')
+            digest=artifact.get('digest','')
+            require(isinstance(digest,str) and digest.startswith('sha256:') and HEX.fullmatch(digest[7:]),'CONTROL_ARTIFACT_DIGEST')
+            a0={'sourceCommit':run['head_sha'],'runId':run_id,'runAttempt':attempt,'artifactId':artifact['id'],
+                'artifactSha256':digest[7:],'candidateSha256':'0'*64,'components':{},
+                'expectedFeedSequence':highest,'expectedFeedSha256':feed_sha,
+                'request':{'version':'0.0.0','channel':'stable','stage':'stable','worker':False,'notes':'pending','rollbackCompatible':True,'waivers':{},'catchupCompatibility':None}}
+            archive=Path(tmp)/'candidate.zip';download(a0,token,archive)
+            with zipfile.ZipFile(archive) as z:
+                infos=z.infolist();names=[i.filename for i in infos]
+                require(len(infos)<=20 and len(names)==len(set(names)) and all(n==Path(n).name and not n.startswith('/') for n in names),'CONTROL_ARCHIVE_FILESET')
+                if not {'candidate.json','release-request.json','release-gates.json'}<=set(names):return no_candidate('LEGACY_CANDIDATE_NOT_AUTO_RELEASE')
+                require(sum(i.file_size for i in infos)<=LIMIT,'CONTROL_ARCHIVE_EXPANSION')
+                for info in infos:
+                    mode=(info.external_attr>>16)&0xffff
+                    require(not info.is_dir() and stat.S_IFMT(mode) in (0,stat.S_IFREG) and not info.flag_bits&1 and info.file_size<=64*1024*1024,'CONTROL_ARCHIVE_ENTRY')
+                candidate_raw=z.read('candidate.json');candidate=rt.parse(candidate_raw)
+                request=rt.parse(z.read('release-request.json'));gates=rt.parse(z.read('release-gates.json'))
+            candidate_sha=trust.sha(candidate_raw)
+            require(candidate.get('sourceCommit')==run['head_sha'] and candidate.get('run')==str(run_id)+'-'+str(attempt),'CONTROL_CANDIDATE_PROVENANCE')
+            if candidate.get('version') in seen:return no_candidate('CANDIDATE_ALREADY_PUBLISHED')
+            ota.validate_request(request,candidate.get('version'))
+            if request.get('stage')!='stable' or request.get('channel')!='stable' or request.get('waivers')!={} or request.get('catchupCompatibility') is not None:return no_candidate('CANDIDATE_NOT_STABLE_ZERO_WAIVER')
+            require(gates.get('status')=='PASS' and gates.get('sourceCommit')==run['head_sha'] and gates.get('run')==candidate['run'] and gates.get('candidateSha256')==candidate_sha,'CONTROL_AUTOMATED_GATES_BLOCKED')
+            checks=gates.get('checks');require(isinstance(checks,dict) and set(checks)==ota.FINAL_GATES and all(v.get('status')=='PASS' for v in checks.values()),'CONTROL_AUTOMATED_GATES_BLOCKED')
+            now=int(time.time())
+            review={'format':1,'sourceCommit':run['head_sha'],'candidateSha256':candidate_sha,
+                    'reviewer':'automated-release-gates','reviewedAt':now,'expiresAt':now+7*86400,'checks':checks}
+            auth={'format':1,'sourceCommit':run['head_sha'],'runId':run_id,'runAttempt':attempt,
+                  'artifactId':artifact['id'],'artifactSha256':digest[7:],'candidateSha256':candidate_sha,
+                  'components':candidate['components'],'expectedFeedSequence':highest,'expectedFeedSha256':feed_sha,
+                  'request':request,'finalReview':review,'autoRelease':True}
+            authorization.parent.mkdir(parents=True,exist_ok=True)
+            authorization.write_bytes(rt.encode(auth))
+            safe_extract(archive,candidate_dir,auth)
+            check_candidate(candidate_dir,auth)
+            with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+                f.write('ready=true\n');f.write('version='+request['version']+'\n');f.write('source_commit='+run['head_sha']+'\n')
+            print('AUTO_RELEASE_CANDIDATE_VERIFIED version='+request['version']+' sequence='+str(highest+1))
+            return True
+    with open(os.environ['GITHUB_OUTPUT'],'a') as f:f.write('ready=false\n')
+    print('NO_NEW_APPROVED_CANDIDATE')
+    return False
+
 def main():
-    p=argparse.ArgumentParser();p.add_argument('op',choices=['validate','fetch','sign','stage','readiness']);p.add_argument('--authorization',type=Path,default=Path('release/authorization.json'));p.add_argument('--site',type=Path,default=Path('release-site'));p.add_argument('--candidate',type=Path,default=Path('private-candidate'));p.add_argument('--bundle',type=Path,default=Path('ota-bundle'));args=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('op',choices=['validate','fetch','discover','sign','stage','readiness']);p.add_argument('--authorization',type=Path,default=Path('release/authorization.json'));p.add_argument('--site',type=Path,default=Path('release-site'));p.add_argument('--candidate',type=Path,default=Path('private-candidate'));p.add_argument('--bundle',type=Path,default=Path('ota-bundle'));args=p.parse_args()
     if args.op=='readiness':readiness(args.site);return
+    if args.op=='discover':discover(args.site,args.candidate,args.authorization);return
     a=read_auth(args.authorization)
     if args.op=='validate':print('Public authorization schema valid');return
     if args.op=='fetch':

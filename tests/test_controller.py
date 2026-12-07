@@ -98,4 +98,26 @@ class ControllerTests(unittest.TestCase):
         path.write_bytes(rt.encode(dict(auth,finalReview=dict(review,expiresAt=now-1))))
         with self.assertRaisesRegex(rt.Reject,'OTA_FINAL_REVIEW_EXPIRED'):c.read_auth(path)
 
+
+    def test_auto_release_rechecks_every_gate_and_evidence_hash(self):
+        dest=self.d/'auto-candidate';dest.mkdir()
+        request={'version':'0.5.0','channel':'stable','stage':'stable','worker':False,'notes':'Automated evidence fixture','rollbackCompatible':True,'waivers':{},'catchupCompatibility':None}
+        candidate={'format':1,'version':'0.5.0','sourceCommit':'b'*40,'run':'123-1','components':{'core':self.image},'evidence':{}}
+        candidate_raw=rt.encode(candidate);candidate_sha=rt.sha(candidate_raw);(dest/'candidate.json').write_bytes(candidate_raw)
+        log='\\n'.join(['PASS: real combined PostgreSQL + filesystem upgrade','PASS: actual shared runtime build','failed-health rollback','explicit version-and-state rollback','Chrome hydration, Server Action, scoped PWA registration and offline resource','V5 PWA contract','verified backup/restore','real app-role custom archive restore','retained disabled original database','real non-root read-only Docker','scoped role, cross-database isolation'])
+        files={'ci-tests.log':log.encode(),'performance.json':rt.encode({'format':1,'container':{'memoryLimitBytes':268435456,'nanoCpus':350000000,'oomKilled':False,'restartCount':0},'stats':{'MemUsage':'12MiB / 256MiB'}}),'security-evidence.json':rt.encode({'format':1,'sourceCommit':'b'*40,'dependencyAudit':'PASS','unitIntegrationTests':'PASS','containerIsolation':'PASS'}),'license-report.json':rt.encode({'status':'PASS','blockedCount':0}),'core.spdx.json':rt.encode({'packages':[{'licenseDeclared':'MIT'}]})}
+        for name,data in files.items():(dest/name).write_bytes(data)
+        evidence={name:rt.sha(data) for name,data in files.items()}
+        mapping={'stagingUpgrade':['ci-tests.log'],'rollbackCompatibility':['ci-tests.log'],'performance':['performance.json'],'pwa':['ci-tests.log'],'security':['ci-tests.log','security-evidence.json'],'imageLicenses':['license-report.json','core.spdx.json'],'backupRestore':['ci-tests.log']}
+        checks={}
+        for name,items in mapping.items():
+            material=''.join(k+':'+evidence[k]+'\n' for k in sorted(items))
+            checks[name]={'status':'PASS','evidenceSha256':rt.sha(material.encode())}
+        gates={'format':1,'sourceCommit':'b'*40,'run':'123-1','candidateSha256':candidate_sha,'checks':checks,'evidence':evidence,'status':'PASS','errors':[],'scope':{}}
+        (dest/'release-request.json').write_bytes(rt.encode(request));(dest/'release-gates.json').write_bytes(rt.encode(gates))
+        auth={'sourceCommit':'b'*40,'runId':123,'runAttempt':1,'candidateSha256':candidate_sha,'components':{'core':self.image},'request':request,'finalReview':{'reviewer':'automated-release-gates','checks':checks}}
+        self.assertEqual(c.check_auto_evidence(dest,auth)['status'],'PASS')
+        (dest/'performance.json').write_text('{}')
+        with self.assertRaisesRegex(rt.Reject,'CONTROL_GATE_EVIDENCE_HASH'):c.check_auto_evidence(dest,auth)
+
 if __name__=='__main__':unittest.main()

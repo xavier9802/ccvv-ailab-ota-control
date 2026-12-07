@@ -23,4 +23,5 @@ jobs:
         run: |
           python3 -m unittest discover -s tests -v
           node --check infra/release-toolkit/publish-release.mjs
+          ruby -e "require 'yaml'; YAML.load_file('.github/workflows/control-release.yml', aliases: true)"
           if test -f release/authorization.json; then python3 infra/ota-control/controller.py validate; fi
