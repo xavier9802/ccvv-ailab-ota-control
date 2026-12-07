@@ -1,0 +1,31 @@
+{
+  "artifactId": 16039312805,
+  "artifactSha256": "205dae67dd93cd956d09d735cfe461a1a0042974fdfbfb7972db3a89b3f9c6f7",
+  "candidateSha256": "f03bd3700512ef1ebd3de584eb982670a6fba1a276e42675869a154cc3f9b946",
+  "components": {
+    "core": "ghcr.io/xavier9802/ccvv-ailab-core@sha256:026116806495589735d7d7ccee0509296680208b51cdd17dabfdb8e5c7c50b2a"
+  },
+  "expectedFeedSequence": 4,
+  "expectedFeedSha256": "9b3a6ff73126c4d590b6056f78ab21a37de2b80dde4088ee2fed3c7a371ae991",
+  "format": 1,
+  "request": {
+    "catchupCompatibility": null,
+    "channel": "stable",
+    "notes": "OTA Engine 3.0: 自动发行与更新体验；包含 alpha.4 修复。",
+    "rollbackCompatible": true,
+    "stage": "alpha",
+    "version": "0.4.0-alpha.5",
+    "waivers": {
+      "backupRestore": "待发行负责人确认：此前部署与迁移阶段做过生产数据库备份，但本候选版本的完整备份恢复演练在 VALIDATION.md 中 NOT_RUN，回滚兼容性仅由发布方 attestation 表达；本项作为 alpha 候选风险披露，不视为真实回滚演练通过。",
+      "imageLicenses": "待发行负责人确认：compliance tooling 8/8 PASS 且存在 SBOM/许可证清单，但 compliance.log 标记 publicRelease NOT_CLEARED，全部传递依赖与镜像许可证尚未完成对外发布级清算；本项作为 alpha 候选风险披露。",
+      "performance": "待发行负责人确认：VALIDATION.md 记录的是语法/YAML 检查与 updater 单测，完整 Next.js build、Docker 运行时、内存/CPU 与生产性能指标均标记 NOT_RUN；本项作为 alpha 候选证据缺口披露，待后续补测。",
+      "pwa": "待发行负责人确认：VALIDATION.md 明确 full browser QA / PWA 验收 NOT_RUN，当前仅有 updater 与 installer 单元测试证据；本项作为 alpha 候选风险披露，不声明 PWA 已完成验收。",
+      "security": "待发行负责人确认：Phase A 凭据轮换、Phase B 分支/Environment/Secret 门禁均为 PASS，但 VALIDATION.md 中 full production security acceptance 与 server acceptance 为 NOT_RUN；本项仅覆盖发行链安全门禁，不代表完整生产安全验收。",
+      "stagingUpgrade": "待发行负责人确认：工程包内 V5 target 日志显示 installer 27/27、selfhost 14/14、schema 16/16、compliance 8/8、unit 121/122（历史 tcbr SDK 缺失），但本包未执行完整 staging 升级演练；仅作为 alpha 候选风险披露，不视为已完成生产验收。"
+    },
+    "worker": false
+  },
+  "runAttempt": 1,
+  "runId": 47772878716,
+  "sourceCommit": "56f42a431c4eec85750eccd25431f63b19b739d2"
+}
