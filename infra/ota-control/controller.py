@@ -105,6 +105,33 @@ def check_candidate(dest,a):
     if a.get('autoRelease') is True:check_auto_evidence(dest,a)
     return candidate
 
+def verified_container_root(sbom,image_ref):
+    """Return the sole structural SPDX image root, never a software-package exemption."""
+    if not isinstance(image_ref,str) or not re.fullmatch(r'ghcr\.io/[a-z0-9][a-z0-9-]*/ccvv-ailab-(?:core|worker|runtime)@sha256:[a-f0-9]{64}',image_ref):
+        return None
+    name,version=image_ref.rsplit('@',1)
+    packages=sbom.get('packages')
+    relationships=sbom.get('relationships')
+    if not isinstance(packages,list) or len(packages)<2 or not isinstance(relationships,list):
+        return None
+    if not all(isinstance(p,dict) and isinstance(p.get('SPDXID'),str) and p['SPDXID'] for p in packages):
+        return None
+    ids={p['SPDXID'] for p in packages}
+    if len(ids)!=len(packages):return None
+    roots=[p for p in packages if p.get('primaryPackagePurpose')=='CONTAINER' or p['SPDXID'].startswith('SPDXRef-DocumentRoot-Image-')]
+    if len(roots)!=1:return None
+    root=roots[0];rid=root['SPDXID']
+    if (root.get('primaryPackagePurpose')!='CONTAINER' or root.get('name')!=name
+        or root.get('versionInfo')!=version or not rid.startswith('SPDXRef-DocumentRoot-Image-')
+        or root.get('filesAnalyzed') is not True or not isinstance(root.get('packageVerificationCode'),dict)):
+        return None
+    if not all(isinstance(r,dict) for r in relationships):return None
+    described=[r.get('relatedSpdxElement') for r in relationships if r.get('spdxElementId')=='SPDXRef-DOCUMENT' and r.get('relationshipType')=='DESCRIBES']
+    if sbom.get('SPDXID')!='SPDXRef-DOCUMENT' or described!=[rid]:return None
+    contained={r.get('relatedSpdxElement') for r in relationships if r.get('spdxElementId')==rid and r.get('relationshipType')=='CONTAINS'}
+    if not ids-{rid}<=contained or rid in contained:return None
+    return rid
+
 def check_auto_evidence(dest,a):
     request=rt.load(dest/'release-request.json')
     require(request==a['request'],'CONTROL_RELEASE_REQUEST_MISMATCH')
@@ -131,7 +158,9 @@ def check_auto_evidence(dest,a):
     for name in sorted(k for k in expected if k.endswith('.spdx.json')):
         sbom=rt.load(dest/name);packages=sbom.get('packages')
         require(isinstance(packages,list) and bool(packages),'CONTROL_IMAGE_SBOM_EMPTY')
+        root_id=verified_container_root(sbom,a['components'][name.removesuffix('.spdx.json')])
         for package in packages:
+            if root_id is not None and package.get('SPDXID')==root_id:continue
             declared=str(package.get('licenseDeclared') or '').strip()
             concluded=str(package.get('licenseConcluded') or '').strip()
             unknown={'','NOASSERTION','NONE','UNKNOWN','UNLICENSED'}

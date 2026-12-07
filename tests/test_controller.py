@@ -147,4 +147,16 @@ class ControllerTests(unittest.TestCase):
             with self.assertRaisesRegex(rt.Reject,'TRUSTED_PUBLIC_KEY_FINGERPRINT_MISMATCH'):
                 ota.trusted_public(self.oldpub)
 
+    def test_structural_root_is_bound_to_exact_image_and_children(self):
+        image='ghcr.io/xavier9802/ccvv-ailab-core@sha256:'+'a'*64
+        name,version=image.rsplit('@',1)
+        rid='SPDXRef-DocumentRoot-Image-fixture'
+        child='SPDXRef-Package-fixture'
+        sbom={'SPDXID':'SPDXRef-DOCUMENT','packages':[{'SPDXID':rid,'name':name,'versionInfo':version,'primaryPackagePurpose':'CONTAINER','filesAnalyzed':True,'packageVerificationCode':{'packageVerificationCodeValue':'a'*40}},{'SPDXID':child,'name':'fixture','licenseDeclared':'NOASSERTION'}],'relationships':[{'spdxElementId':'SPDXRef-DOCUMENT','relatedSpdxElement':rid,'relationshipType':'DESCRIBES'},{'spdxElementId':rid,'relatedSpdxElement':child,'relationshipType':'CONTAINS'}]}
+        self.assertEqual(c.verified_container_root(sbom,image),rid)
+        self.assertIsNone(c.verified_container_root(sbom,image.replace('a'*64,'b'*64)))
+        self.assertIsNone(c.verified_container_root(dict(sbom,relationships=sbom['relationships'][:1]),image))
+        self.assertIsNone(c.verified_container_root(dict(sbom,packages=sbom['packages']+[dict(sbom['packages'][0])]),image))
+        self.assertIsNone(c.verified_container_root(dict(sbom,packages=[dict(sbom['packages'][0],name='other'),sbom['packages'][1]]),image))
+
 if __name__=='__main__':unittest.main()
