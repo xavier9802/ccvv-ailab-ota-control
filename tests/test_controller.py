@@ -182,4 +182,14 @@ class ControllerTests(unittest.TestCase):
         altered=copy.deepcopy(sbom);altered['packages'][1]['sourceInfo']='other'
         self.assertEqual(c.verified_binary_metadata(altered,image),set())
 
+    def test_source_http_diagnostics_do_not_disclose_url_or_token(self):
+        import urllib.error
+        from unittest.mock import Mock
+        opener=Mock()
+        opener.open.side_effect=urllib.error.HTTPError('https://example.invalid/private?secret=hidden',403,'forbidden',{},None)
+        with self.assertRaisesRegex(rt.Reject,'^CONTROL_SOURCE_BRANCH_HTTP_403$'):
+            c.api('/branches/main','test-token',opener)
+        with self.assertRaisesRegex(rt.Reject,'^CONTROL_WORKFLOW_RUN_LIST_HTTP_403$'):
+            c.api('/actions/workflows/123/runs?branch=main','test-token',opener)
+
 if __name__=='__main__':unittest.main()

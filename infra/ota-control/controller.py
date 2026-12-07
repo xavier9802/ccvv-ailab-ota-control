@@ -49,8 +49,20 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 def api(path,token,opener=None):
     opener=opener or urllib.request.build_opener(NoRedirect())
     request=urllib.request.Request('https://api.github.com/repos/'+SOURCE+path,headers={'Authorization':'Bearer '+token,'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'CCVV-OTA-Control'})
-    with opener.open(request,timeout=30) as res:
-        data=res.read(4*1024*1024+1);require(len(data)<=4*1024*1024,'CONTROL_API_RESPONSE_SIZE')
+    try:
+        with opener.open(request,timeout=30) as res:
+            data=res.read(4*1024*1024+1);require(len(data)<=4*1024*1024,'CONTROL_API_RESPONSE_SIZE')
+    except urllib.error.HTTPError as e:
+        # Classify only fixed endpoints/status; never log URLs, response bodies or credentials.
+        if path.startswith('/branches/'):kind='SOURCE_BRANCH'
+        elif path.startswith('/actions/workflows/') and '/runs?' in path:kind='WORKFLOW_RUN_LIST'
+        elif path.startswith('/actions/workflows/'):kind='WORKFLOW'
+        elif '/attempts/' in path:kind='RUN_JOBS'
+        elif '/artifacts?' in path:kind='RUN_ARTIFACT_LIST'
+        elif path.startswith('/actions/artifacts/'):kind='ARTIFACT'
+        elif path.startswith('/actions/runs/'):kind='RUN'
+        else:kind='SOURCE_API'
+        raise Reject('CONTROL_'+kind+'_HTTP_'+str(e.code)) from None
     return rt.parse(data)
 def download(a,token,out):
     workflow=api('/actions/workflows/ota-release.yml',token)
@@ -64,11 +76,14 @@ def download(a,token,out):
     try:
         response=opener.open(request,timeout=30)
     except urllib.error.HTTPError as e:
-        require(e.code in (301,302,303,307,308),'CONTROL_ARTIFACT_DOWNLOAD')
+        require(e.code in (301,302,303,307,308),'CONTROL_ARTIFACT_DOWNLOAD_HTTP_'+str(e.code))
         url=e.headers.get('Location','');u=urlsplit(url)
         require(u.scheme=='https' and u.hostname and not u.username and not u.password and not u.fragment,'CONTROL_ARTIFACT_REDIRECT')
         # Never forward the source Authorization header to the signed download URL.
-        response=opener.open(urllib.request.Request(url,headers={'User-Agent':'CCVV-OTA-Control'}),timeout=60)
+        try:
+            response=opener.open(urllib.request.Request(url,headers={'User-Agent':'CCVV-OTA-Control'}),timeout=60)
+        except urllib.error.HTTPError as failure:
+            raise Reject('CONTROL_ARTIFACT_STORAGE_HTTP_'+str(failure.code)) from None
     h=hashlib.sha256();n=0
     with response as res,out.open('xb') as f:
         while True:
