@@ -1,0 +1,90 @@
+import base64, hashlib, json, os, subprocess, sys, tempfile, time, unittest, zipfile
+from pathlib import Path
+from unittest.mock import patch
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/'infra/ota-control'))
+import controller as c
+import ota, release as rt, trust
+from agent import verify
+
+class ControllerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
+        self.d=Path(self.temp.name);self.site=self.d/'site';self.site.mkdir();(self.site/'.ccvv-release-site').touch()
+        subprocess.run(['git','init','-q',str(self.site)],check=True)
+        subprocess.run(['git','-C',str(self.site),'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--allow-empty','-qm','fixture'],check=True)
+        self.old,self.oldpub=self.key('old');self.new,self.newpub=self.key('new')
+        self.image='ghcr.io/xavier9802/ccvv-ailab-core@sha256:'+'a'*64
+        now=int(time.time())
+        m={'format':1,'product':'ccvv-ailab','version':'0.4.0-alpha.3','sequence':4,'fromSequence':3,'channel':'stable','issuedAt':now-5,'expiresAt':now+600,'components':{'core':self.image},'migrations':[],'notes':'Fixture baseline','rollbackCompatible':True}
+        raw=self.d/'old.json';raw.write_bytes(rt.encode(m));latest=self.site/'stable.json'
+        subprocess.run([sys.executable,str(ROOT/'infra/updater/release-sign.py'),str(raw),str(self.old),str(latest),'--key-id','ccvv-release-1'],check=True)
+        oldhash=trust.sha(latest.read_bytes());archive=self.site/'releases/stable/4';archive.mkdir(parents=True)
+        (archive/(rt.sha(raw.read_bytes())+'.json')).write_bytes(latest.read_bytes())
+        registry={'format':1,'product':'ccvv-ailab','channel':'stable','active':{'keyId':'ccvv-release-2','publicKeySha256':trust.sha(self.newpub.read_bytes())},'retired':{'keyId':'ccvv-release-1','publicKeySha256':trust.sha(self.oldpub.read_bytes()),'publicKeyPem':self.oldpub.read_text(),'throughSequence':4,'envelopeSha256':[oldhash]},'baseline':{'sequence':4,'version':m['version'],'coreImage':self.image,'envelopeSha256':oldhash}}
+        request={'version':'0.4.0-alpha.5','channel':'stable','stage':'alpha','worker':False,'notes':'Synthetic approved candidate only','rollbackCompatible':True,'catchupCompatibility':None,'waivers':{k:'Fixture only; no production validation is asserted.' for k in ota.MANUAL_GATES}}
+        evidence={'ci-tests.log':b'private test fixture','license-report.json':rt.encode({'status':'PASS','blockedCount':0}),'sbom.spdx.json':b'{}','THIRD_PARTY_NOTICES.txt':b'private fixture','core.spdx.json':rt.encode({'spdxVersion':'SPDX-2.3','packages':[{'name':'fixture'}]}),'core.image.json':rt.encode({'ref':self.image,'platform':'linux/amd64','manifestType':'application/vnd.oci.image.manifest.v1+json'})}
+        candidate={'format':1,'version':request['version'],'sourceCommit':'b'*40,'run':'123-1','components':{'core':self.image},'evidence':{k:rt.sha(v) for k,v in evidence.items()}}
+        self.contents=dict(evidence,**{'candidate.json':rt.encode(candidate)})
+        self.archive=self.d/'candidate.zip';self.make_zip(self.archive,self.contents)
+        self.auth={'format':1,'sourceCommit':'b'*40,'runId':123,'runAttempt':1,'artifactId':456,'artifactSha256':rt.sha(self.archive.read_bytes()),'candidateSha256':rt.sha(self.contents['candidate.json']),'components':{'core':self.image},'expectedFeedSequence':4,'expectedFeedSha256':oldhash,'request':request}
+        self.env={'OTA_TRUST_REGISTRY':rt.encode(registry).decode(),'RELEASE_KEY_ID':'ccvv-release-2','RELEASE_PUBLIC_KEY_SHA256':trust.sha(self.newpub.read_bytes()),'OTA_ED25519_PRIVATE_KEY':self.new.read_text(),'GITHUB_REPOSITORY':c.CONTROL,'GITHUB_REF':'refs/heads/main','GITHUB_REF_PROTECTED':'true','GITHUB_RUN_ID':'789','GITHUB_RUN_ATTEMPT':'1','GITHUB_SHA':'c'*40}
+    def key(self,name):
+        key=self.d/(name+'-key.pem');pub=self.d/(name+'-pub.pem')
+        subprocess.run(['openssl','genpkey','-algorithm','ED25519','-out',str(key)],check=True,capture_output=True);key.chmod(0o600)
+        subprocess.run(['openssl','pkey','-in',str(key),'-pubout','-out',str(pub)],check=True,capture_output=True);return key,pub
+    def make_zip(self,path,contents):
+        with zipfile.ZipFile(path,'w') as z:
+            for name,data in contents.items():z.writestr(name,data)
+    def test_approved_exact_artifact_and_rotated_key(self):
+        dest=self.d/'candidate';bundle=self.d/'bundle';authfile=self.d/'auth.json';authfile.write_bytes(rt.encode(self.auth))
+        a=c.read_auth(authfile);c.safe_extract(self.archive,dest,a);self.old.unlink()
+        with patch.dict(os.environ,self.env):
+            c.sign(self.site,bundle,dest,a)
+            self.assertNotIn('OTA_ED25519_PRIVATE_KEY',os.environ)
+            c.pin_feed(self.site,a,self.newpub)
+            policy=ota.make_policy('stable','ccvv-release-2')
+            m,_,_=rt.checked(bundle/'signed.json',policy,self.newpub,4,4)
+            self.assertEqual(m['sequence'],5)
+            result=ota.stage_bundle(self.site,bundle,a['request'])
+            self.assertEqual(result['sources'],[4]);self.assertEqual(result['sequence'],5)
+            self.assertEqual(verify(rt.load(self.site/'stable/from-4.json'),self.newpub,policy,{'sequence':4,'highest':4})[0]['version'],'0.4.0-alpha.5')
+    def test_reject_unapproved_artifact_and_candidate(self):
+        with self.assertRaisesRegex(rt.Reject,'CONTROL_DOWNLOADED_DIGEST'):
+            c.safe_extract(self.archive,self.d/'bad',dict(self.auth,artifactSha256='0'*64))
+        with self.assertRaisesRegex(rt.Reject,'CONTROL_CANDIDATE_AUTH_MISMATCH'):
+            c.safe_extract(self.archive,self.d/'bad2',dict(self.auth,candidateSha256='0'*64))
+    def test_archive_path_traversal_and_extra_files(self):
+        for i,extra in enumerate(('../secret','malicious.py','subdir/candidate.json')):
+            bad=self.d/f'bad-{i}.zip';self.make_zip(bad,dict(self.contents,**{extra:b'bad'}))
+            with self.assertRaisesRegex(rt.Reject,'CONTROL_ARCHIVE_FILESET'):
+                c.safe_extract(bad,self.d/f'bad-{i}',dict(self.auth,artifactSha256=rt.sha(bad.read_bytes())))
+    def test_archive_duplicate_rejected(self):
+        bad=self.d/'duplicate.zip';self.make_zip(bad,self.contents)
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            with zipfile.ZipFile(bad,'a') as z:z.writestr('candidate.json',b'{}')
+        with self.assertRaisesRegex(rt.Reject,'CONTROL_ARCHIVE_FILESET'):
+            c.safe_extract(bad,self.d/'duplicate',dict(self.auth,artifactSha256=rt.sha(bad.read_bytes())))
+    def test_wrong_feed_and_unprotected_context(self):
+        with patch.dict(os.environ,self.env):
+            with self.assertRaisesRegex(rt.Reject,'CONTROL_FEED_PIN_MISMATCH'):c.pin_feed(self.site,dict(self.auth,expectedFeedSha256='0'*64),self.newpub)
+        dest=self.d/'candidate';c.safe_extract(self.archive,dest,self.auth)
+        with patch.dict(os.environ,dict(self.env,GITHUB_REF_PROTECTED='false')),self.assertRaisesRegex(rt.Reject,'CONTROL_PROTECTED_CONTEXT_REQUIRED'):
+            c.sign(self.site,self.d/'bundle',dest,self.auth)
+    def test_run_attempt_and_required_jobs(self):
+        run={'id':123,'run_attempt':1,'head_sha':'b'*40,'head_branch':'main','event':'push','status':'completed','conclusion':'success','workflow_id':9,'head_repository':{'full_name':c.SOURCE},'repository':{'full_name':c.SOURCE}}
+        artifact={'id':456,'name':'private-release-candidate','expired':False,'workflow_run':{'id':123,'head_sha':'b'*40},'digest':'sha256:'+self.auth['artifactSha256'],'size_in_bytes':self.archive.stat().st_size}
+        workflow={'id':9,'path':'.github/workflows/ota-release.yml'}
+        jobs=[{'name':k,'status':'completed','conclusion':'success'} for k in ('preflight','tests','candidate')]
+        c.run_identity(self.auth,run,artifact,workflow,jobs)
+        with self.assertRaisesRegex(rt.Reject,'CONTROL_RUN_NOT_APPROVED'):c.run_identity(self.auth,dict(run,run_attempt=2),artifact,workflow,jobs)
+        with self.assertRaisesRegex(rt.Reject,'CONTROL_REQUIRED_BUILD_JOBS'):c.run_identity(self.auth,run,artifact,workflow,jobs[:-1])
+    def test_authorization_cannot_request_unapproved_channel_or_image(self):
+        p=self.d/'bad.json';p.write_bytes(rt.encode(dict(self.auth,request=dict(self.auth['request'],channel='beta'))))
+        with self.assertRaisesRegex(rt.Reject,'CONTROL_STABLE_ONLY'):c.read_auth(p)
+        p.write_bytes(rt.encode(dict(self.auth,components={'core':'ghcr.io/other/core@sha256:'+'a'*64})))
+        with self.assertRaisesRegex(rt.Reject,'CONTROL_IMAGE'):c.read_auth(p)
+
+if __name__=='__main__':unittest.main()

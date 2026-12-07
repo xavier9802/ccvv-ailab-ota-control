@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+private-candidate/
+ota-bundle/
+release-site/
+ota-publish.json
+publish-result.json
+*.pem
+*.zip
+.env
