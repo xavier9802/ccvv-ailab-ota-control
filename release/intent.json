@@ -1,10 +1,10 @@
 {
   "format": 1,
-  "sourceCommit": "e467d6057d529b8187a968455c12e1117e348262",
-  "version": "0.5.0",
-  "requestSha256": "216ff1f9e2c3ab684301d8a7236fa1800843bb0f1191c4801fdb5110f2866216",
-  "expectedFeedSequence": 5,
-  "expectedFeedSha256": "088dde2679f9fd00a02597274f7056a117803be4954a80ead0001fdc4968d7b7",
-  "issuedAt": 1796664007,
-  "expiresAt": 1796836807
+  "sourceCommit": "d6ad8eafff27c74db5e2c4f714a9b11c5773c702",
+  "version": "0.6.0",
+  "requestSha256": "48468716a13acce2ddc1e033d9051a1af6940a1db1a6d1f90d66e9a14418689d",
+  "expectedFeedSequence": 6,
+  "expectedFeedSha256": "e0902f69ab528474f91767741c82d50a6a3f599ae76896eae18804855bfc6ac2",
+  "issuedAt": 1796715163,
+  "expiresAt": 1796887963
 }
