@@ -1,10 +1,10 @@
 {
   "format": 1,
-  "sourceCommit": "d6ad8eafff27c74db5e2c4f714a9b11c5773c702",
+  "sourceCommit": "f285ea992b0db6a72f198a1cd5dc280957e729c4",
   "version": "0.6.0",
   "requestSha256": "48468716a13acce2ddc1e033d9051a1af6940a1db1a6d1f90d66e9a14418689d",
   "expectedFeedSequence": 6,
   "expectedFeedSha256": "e0902f69ab528474f91767741c82d50a6a3f599ae76896eae18804855bfc6ac2",
-  "issuedAt": 1796715163,
-  "expiresAt": 1796887963
+  "issuedAt": 1796715759,
+  "expiresAt": 1796888559
 }
